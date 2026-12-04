@@ -1,0 +1,3 @@
+.classroom.sqlite*
+.wrangler/
+node_modules/

@@ -1,0 +1,129 @@
+import { strategies, lines, prompts } from '../strategies.js';
+
+const tokenPattern = /^[a-f0-9]{32}$/;
+const keyPattern = /^[a-f0-9]{64}$/;
+const text = (value, limit) => typeof value === 'string' && value.length<=limit && value.trim().length>0;
+const optionalText = (value, limit) => typeof value === 'string' && value.length<=limit;
+const hash = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))), b=>b.toString(16).padStart(2,'0')).join('');
+
+function validActivity(a) {
+  if(!a || !Object.hasOwn(strategies,a.strategy) || !tokenPattern.test(a.id) ||
+    !text(a.title,140) || !text(a.question,2500) || !optionalText(a.materials,2500) || !optionalText(a.unit,140)) return false;
+  const limits={
+    corners:{options:[4,4]},quadrant:{cards:[4,4]},perspectives:{roles:[2,5],columns:[2,4]},
+    relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]},evidence:{statements:[1,8]}
+  };
+  return strategies[a.strategy].fields.every(([name])=>{
+    const value=a.fields?.[name], range=limits[a.strategy]?.[name];
+    if(!text(value,range?2500:140)) return false;
+    if(!range) return true;
+    const entries=lines(value);
+    return entries.length>=range[0] && entries.length<=range[1] && (name!=='words'||new Set(entries).size===entries.length);
+  });
+}
+
+function validAnswers(a, answers) {
+  if(!answers || Array.isArray(answers) || typeof answers!=='object') return false;
+  const keys=prompts(a);
+  if(keys.length!==Object.keys(answers).length || !keys.every(([key])=>text(answers[key],2500))) return false;
+  const f=a.fields;
+  if(a.strategy==='spectrum') return /^(?:[0-9]|[1-9][0-9]|100)$/.test(answers.choice);
+  if(a.strategy==='corners'||a.strategy==='quadrant') return lines(f.options??f.cards).includes(answers.choice);
+  if(a.strategy==='relations') {
+    const placements=keys.map(([key])=>answers[key]);
+    const words=lines(f.words);
+    return new Set(placements).size===4 && placements.every(word=>words.includes(word));
+  }
+  if(a.strategy==='venn') {
+    const zones=['只有 '+f.setA,'兩者共有','只有 '+f.setB,'兩者皆無'];
+    return /^(All｜A 的所有特徵都在 B|Some｜A 與 B 有共同特徵，也有 A 獨有的特徵|None｜A 與 B 沒有共同特徵)$/.test(answers.relation)
+      && keys.slice(1).every(([key])=>zones.includes(answers[key]));
+  }
+  if(a.strategy==='evidence') return keys.filter(([key])=>key.startsWith('category')).every(([key])=>['可查證的敘述','觀點','資訊不足'].includes(answers[key]));
+  return true;
+}
+
+function sessionData(row, key) {
+  const data={id:row.id,activity:JSON.parse(row.activity),mode:row.mode,round:row.round,open:Boolean(row.open),online:true};
+  return key ? {...data,teacherKey:key,className:row.class_name,created:row.created,visible:Boolean(row.visible)} : data;
+}
+
+function answerData(row) {
+  return {participant:row.participant,round:row.round,answers:JSON.parse(row.answer_json),reason:row.reason,created:row.created};
+}
+
+export default {
+  async fetch(request, env) {
+    const origin=request.headers.get('Origin');
+    const allowed=new Set((env.FRONTEND_ORIGINS??'https://fishnung.github.io').split(',').map(s=>s.trim()));
+    const headers={'Cache-Control':'no-store','Vary':'Origin'};
+    if(origin&&allowed.has(origin)) headers['Access-Control-Allow-Origin']=origin;
+    const json=(body,status=200)=>Response.json(body,{status,headers});
+    if(origin&&!allowed.has(origin)) return json({error:'來源未獲授權。'},403);
+    if(request.method==='OPTIONS') {
+      return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Methods':'GET, POST, PATCH, OPTIONS'}});
+    }
+    const route=new URL(request.url).pathname.match(/^(?:\/api)?\/sessions(?:\/([a-f0-9]{32})(\/responses)?)?$/);
+    if(!route) return json({error:'找不到服務。'},404);
+    const [,id,responsesPath]=route;
+    const method=request.method;
+    const db=env.DB;
+    async function body() {
+      const raw=await request.text();
+      if(raw.length>29000) return null;
+      try { return JSON.parse(raw); } catch { return null; }
+    }
+    if(!id&&method==='POST') {
+      const s=await body();
+      if(!s||!tokenPattern.test(s.id)||!keyPattern.test(s.teacherKey)||!validActivity(s.activity)||
+        !text(s.className,140)||!['group','individual'].includes(s.mode)) return json({error:'場次資料不完整。'},400);
+      const teacherHash=await hash(s.teacherKey);
+      const created=new Date().toISOString();
+      await db.prepare('INSERT OR IGNORE INTO sessions (id,teacher_hash,activity,class_name,mode,created) VALUES (?,?,?,?,?,?)').bind(s.id,teacherHash,JSON.stringify(s.activity),s.className,s.mode,created).run();
+      const row=await db.prepare('SELECT * FROM sessions WHERE id = ? AND teacher_hash = ?').bind(s.id,teacherHash).first();
+      if(!row) return json({error:'場次已存在，請重新建立。'},409);
+      return json(sessionData(row,s.teacherKey),201);
+    }
+    if(!id) return json({error:'找不到場次。'},404);
+    const row=await db.prepare('SELECT * FROM sessions WHERE id = ?').bind(id).first();
+    if(!row) return json({error:'找不到場次。'},404);
+    const header=request.headers.get('Authorization');
+    const key=header?.startsWith('Bearer ')?header.slice(7):null;
+    const teacher=!!key&&keyPattern.test(key)&&await hash(key)===row.teacher_hash;
+    if(header&&!teacher) return json({error:'無法存取教師場次。'},403);
+    if(!responsesPath&&method==='GET') {
+      const session=sessionData(row,teacher?key:null);
+      if(teacher) {
+        const {results}=await db.prepare('SELECT * FROM responses WHERE session_id=? ORDER BY round, created').bind(id).all();
+        return json({session,responses:results.map(answerData)});
+      }
+      if(row.visible) {
+        const {results}=await db.prepare('SELECT participant,reason FROM responses WHERE session_id=? AND round=? ORDER BY created').bind(id,row.round).all();
+        session.responses=results;
+      }
+      return json(session);
+    }
+    if(!responsesPath&&method==='PATCH'&&teacher) {
+      const patch=await body();
+      if(!patch||typeof patch!=='object'||Array.isArray(patch)||
+        (patch.round!==undefined && patch.round!==row.round+1)||
+        ['open','visible'].some(k=>patch[k]!==undefined&&typeof patch[k]!=='boolean')) return json({error:'場次已更新，請重新整理後再試。'},409);
+      const next=await db.prepare('UPDATE sessions SET round=?,open=?,visible=? WHERE id=? AND round=? RETURNING *')
+        .bind(patch.round??row.round,Number(patch.open??Boolean(row.open)),Number(patch.visible??Boolean(row.visible)),id,row.round).first();
+      if(!next) return json({error:'場次已更新，請重新整理後再試。'},409);
+      return json(sessionData(next,key));
+    }
+    if(responsesPath&&method==='POST') {
+      const r=await body();
+      const a=JSON.parse(row.activity);
+      if(!r||r.session!==id||!text(r.participant,30)||!text(r.reason,2500)||!validAnswers(a,r.answers)) return json({error:'請完成所有題目。'},400);
+      if(!row.open||r.round!==row.round) return json({error:'這一輪已結束。請重新開啟老師的學生連結。'},409);
+      const write=await db.prepare(`INSERT INTO responses (session_id,round,participant,answer_json,reason,created)
+        SELECT id,round,?,?,?,? FROM sessions WHERE id=? AND open=1 AND round=?
+        ON CONFLICT(session_id,round,participant) DO UPDATE SET answer_json=excluded.answer_json,reason=excluded.reason,created=excluded.created`)
+        .bind(r.participant.trim(),JSON.stringify(r.answers),r.reason.trim(),new Date().toISOString(),id,r.round).run();
+      return write.meta.changes ? json({ok:true},201) : json({error:'這一輪已結束。'},409);
+    }
+    return json({error:'無法執行這個動作。'},405);
+  }
+};

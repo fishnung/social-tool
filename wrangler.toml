@@ -1,0 +1,11 @@
+name = "social-tool-classroom"
+main = "server/worker.js"
+compatibility_date = "2026-12-04"
+
+[vars]
+FRONTEND_ORIGINS = "https://fishnung.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "social-tool"
+migrations_dir = "migrations"

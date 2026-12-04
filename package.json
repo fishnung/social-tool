@@ -1,0 +1,1 @@
+{"name":"social-tool","private":true,"type":"module","scripts":{"start":"node server/local.js"},"engines":{"node":">=22.13.0"}}
