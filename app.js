@@ -1,5 +1,5 @@
 import { strategies, lines, prompts } from './strategies.js';
-import { api, encode, decode, download, csv, uid } from './transport.js';
+import { api, encode, decode, download, csv, uid } from './transport.js?v=2';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#nav');

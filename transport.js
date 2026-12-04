@@ -1,4 +1,4 @@
-import { classroomApi } from './config.js';
+import { classroomApi } from './config.js?v=2';
 
 export const uid = () => crypto.randomUUID().replaceAll('-','');
 export const encode = value => {
