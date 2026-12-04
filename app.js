@@ -47,21 +47,166 @@ function library() {
 }
 
 function activities() {
-  main.innerHTML = heading('我的活動','找回已儲存的題目，或用同一份活動替另一個班開課。','<a class="button primary" href="#library">新增活動</a>')+
-    '<label class="field search"><span>搜尋活動</span><input type="search" placeholder="輸入活動名稱、單元或策略"></label><div class="stack" id="activity-list"></div>';
-  function render(query='') {
-    const items = read('activities').filter(a=>Object.hasOwn(strategies,a.strategy)).filter(a=>[a.title,a.unit,(strategies[a.strategy]?.title??'')].join(' ').toLowerCase().includes(query.toLowerCase().trim()));
-    main.querySelector('#activity-list').innerHTML = items.length ? items.map(a=>'<article class="list-card"><div>'+badge(a.strategy)+'<h2>'+esc(a.title)+'</h2><p>'+esc(a.unit || a.question)+'</p></div><div class="actions"><a class="button primary" href="'+href('launch',a.id)+'">開始上課</a><a class="button secondary" href="'+href('edit',a.strategy,a.id)+'">編輯</a><button class="button secondary" data-copy="'+a.id+'">複製活動</button></div></article>').join('') : '<div class="empty">'+(query?'找不到符合條件的活動。':'還沒有儲存活動。從策略庫選一個策略開始備課。')+'</div>';
+  const selected=new Set();
+  let shown=[];
+  let pending=[];
+  main.innerHTML=heading('我的活動','找回已儲存的題目，或用同一份活動替另一個班開課。',
+    '<div class="actions wrap"><button class="button secondary" id="restore-activities">匯入活動備份</button><a class="button primary" href="#library">新增活動</a></div>')+
+    '<input id="activity-backup-file" type="file" accept=".json,application/json" hidden>'+
+    '<label class="field search"><span>搜尋活動</span><input id="activity-search" type="search" placeholder="輸入活動名稱、單元或策略"></label>'+
+    '<div class="actions wrap activity-tools" hidden><label><input type="checkbox" id="select-activities"> 全選目前清單</label>'+
+    '<button class="button secondary" id="backup-activities">下載活動備份</button><button class="button danger" id="delete-activities">刪除所選活動</button></div>'+
+    '<div class="stack" id="activity-list"></div>'+
+    '<dialog class="panel activity-dialog" aria-labelledby="delete-title" aria-describedby="delete-description"><form method="dialog">'+
+    '<h2 id="delete-title">刪除活動</h2><p id="delete-description"></p><ul id="delete-names"></ul>'+
+    '<div class="actions wrap"><button class="button secondary" value="cancel" autofocus>取消</button>'+
+    '<button class="button secondary" type="button" id="backup-before-delete">下載備份</button>'+
+    '<button class="button danger-solid" value="delete">確認刪除</button></div></form></dialog>';
+  const search=main.querySelector('#activity-search');
+  const list=main.querySelector('#activity-list');
+  const tools=main.querySelector('.activity-tools');
+  const selectAll=main.querySelector('#select-activities');
+  const backup=main.querySelector('#backup-activities');
+  const deleteSelected=main.querySelector('#delete-activities');
+  const dialog=main.querySelector('dialog');
+  const file=main.querySelector('#activity-backup-file');
+
+  function selectedItems() {
+    return shown.filter(item=>selected.has(item.id));
   }
-  main.querySelector('input').addEventListener('input',ev=>render(ev.target.value));
-  main.querySelector('#activity-list').addEventListener('click',ev=>{
-    const original=byId('activities',ev.target.dataset.copy);
+
+  function syncSelection() {
+    const count=selectedItems().length;
+    selectAll.checked=shown.length>0&&shown.length===count;
+    selectAll.indeterminate=count>0&&count<shown.length;
+    deleteSelected.disabled=backup.disabled=count===0;
+    deleteSelected.textContent=count?'刪除所選活動（'+count+'）':'刪除所選活動';
+  }
+
+  function render() {
+    const query=search.value.toLowerCase().trim();
+    shown=read('activities').filter(a=>Object.hasOwn(strategies,a.strategy)&&
+      [a.title,a.unit,strategies[a.strategy].title].join(' ').toLowerCase().includes(query));
+    tools.hidden=!shown.length;
+    list.innerHTML=shown.length?shown.map(a=>
+      '<article class="list-card"><div><label class="activity-select"><input type="checkbox" data-select="'+esc(a.id)+'" aria-label="選取 '+esc(a.title)+'" '+(selected.has(a.id)?'checked':'')+'>'+badge(a.strategy)+'</label>'+
+      '<h2>'+esc(a.title)+'</h2><p>'+esc(a.unit||a.question)+'</p></div><div class="actions activity-actions">'+
+      '<a class="button primary" href="'+href('launch',a.id)+'">開始上課</a><a class="button secondary" href="'+href('edit',a.strategy,a.id)+'">編輯</a>'+
+      '<button class="button secondary" data-copy="'+esc(a.id)+'">複製活動</button><button class="button danger" data-delete="'+esc(a.id)+'">刪除</button></div></article>'
+    ).join(''):'<div class="empty">'+(query?'找不到符合條件的活動。':'還沒有儲存活動。從策略庫選一個策略開始備課。')+'</div>';
+    syncSelection();
+  }
+
+  function downloadBackup(items) {
+    const date=new Date().toISOString().slice(0,10);
+    download('探究活動備份-'+date+'.json',JSON.stringify({version:1,activities:items},null,2),'application/json');
+  }
+
+  function confirmDelete(items) {
+    if(!items.length) return;
+    pending=items;
+    dialog.returnValue='cancel';
+    dialog.querySelector('#delete-description').textContent='將從這個瀏覽器刪除 '+items.length+' 份活動。已開過的場次與回覆仍可在「課堂紀錄」查看和下載。';
+    dialog.querySelector('#delete-names').innerHTML=items.map(a=>'<li>'+esc(a.title)+'</li>').join('');
+    dialog.showModal();
+  }
+
+  search.oninput=()=>{
+    selected.clear();
+    render();
+  };
+  selectAll.onchange=()=>{
+    shown.forEach(item=>selectAll.checked?selected.add(item.id):selected.delete(item.id));
+    render();
+    selectAll.focus();
+  };
+  list.onchange=event=>{
+    const box=event.target.closest('[data-select]');
+    if(!box) return;
+    if(box.checked) selected.add(box.dataset.select);
+    else selected.delete(box.dataset.select);
+    syncSelection();
+  };
+  list.onclick=event=>{
+    const action=event.target.closest('[data-copy],[data-delete]');
+    if(!action) return;
+    const original=byId('activities',action.dataset.copy??action.dataset.delete);
     if(!original) return;
+    if(action.dataset.delete) {
+      confirmDelete([original]);
+      return;
+    }
     upsert('activities',{...original,id:uid(),title:original.title+'（副本）'});
-    render(main.querySelector('input').value);
+    render();
     toast('已複製活動');
-  });
+  };
+  backup.onclick=()=>downloadBackup(selectedItems());
+  deleteSelected.onclick=()=>confirmDelete(selectedItems());
+  dialog.querySelector('#backup-before-delete').onclick=()=>downloadBackup(pending);
+  dialog.onclose=()=>{
+    if(dialog.returnValue==='delete') {
+      const ids=new Set(pending.map(a=>a.id));
+      try {
+        const current=read('activities');
+        const remaining=current.filter(a=>!ids.has(a.id));
+        save('activities',remaining);
+        for(const id of ids) selected.delete(id);
+        render();
+        search.focus();
+        toast('已刪除 '+(current.length-remaining.length)+' 份活動');
+      } catch {
+        toast('無法刪除活動，請稍後再試。');
+      }
+    }
+    pending=[];
+  };
+  main.querySelector('#restore-activities').onclick=()=>file.click();
+  file.onchange=async()=>{
+    const picked=file.files[0];
+    file.value='';
+    if(!picked) return;
+    try {
+      if(picked.size>10*1024*1024) throw Error();
+      const data=JSON.parse(await picked.text());
+      if(data?.version!==1||!Array.isArray(data.activities)||
+        data.activities.some(a=>validateActivity(a)||typeof a.id!=='string'||!/^[a-f0-9]{32}$/.test(a.id))) throw Error();
+      const current=read('activities');
+      const seen=new Set(current.map(a=>a.id));
+      const newItems=[];
+      for(const activity of data.activities) {
+        if(seen.has(activity.id)) continue;
+        seen.add(activity.id);
+        newItems.push(activity);
+      }
+      if(newItems.length) save('activities',[...newItems,...current]);
+      if(!main.contains(file)) return;
+      search.value='';
+      selected.clear();
+      render();
+      const skipped=data.activities.length-newItems.length;
+      toast('已匯入 '+newItems.length+' 份活動'+(skipped?'，略過 '+skipped+' 份重複活動。':'。'));
+    } catch {
+      toast('無法匯入。請確認檔案是此網站下載的活動備份，且瀏覽器有足夠的儲存空間。');
+    }
+  };
   render();
+}
+
+function validateActivity(a) {
+  if(!a || !Object.hasOwn(strategies,a.strategy) || !a.fields) return '活動格式有誤。';
+  const type=a.strategy, s=strategies[type];
+  const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]]};
+  const textFields=[a.title,a.unit,a.question,a.materials,...s.fields.map(([name])=>a.fields[name])];
+  if(textFields.some(value=>typeof value!=='string')) return '活動欄位格式有誤。';
+  if(!a.title.trim()||!a.question.trim()) return type==='spectrum'?'請填寫活動名稱與核心陳述。':'請填寫活動名稱與核心問題。';
+  for(const [key,min,max] of counts[type] ?? []) {
+    const size=lines(a.fields[key]).length;
+    if(size<min||size>max) return '「'+s.fields.find(([name])=>name===key)[1]+'」需要 '+(min===max?min:min+'–'+max)+' 行。';
+    if(key==='words' && new Set(lines(a.fields[key])).size!==size) return '請移除詞庫中重複的詞。';
+  }
+  if(type==='venn'&&a.fields.setA===a.fields.setB) return '請為兩個集合填寫不同的名稱。';
+  if(s.fields.some(([name])=>!a.fields[name].trim())) return '請填寫此策略所需的欄位。';
+  return '';
 }
 
 function edit(type,id) {
@@ -78,20 +223,8 @@ function edit(type,id) {
     const values = Object.fromEntries(Array.from(new FormData(form),([k,v])=>[k,v.trim()]));
     return {id:old?.id ?? uid(),strategy:type,title:values.title,unit:values.unit,question:values.question,materials:values.materials,fields:Object.fromEntries(s.fields.map(([name])=>[name,values[name]]))};
   }
-  function validate(a) {
-    const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]]};
-    if(!a.title||!a.question) return type==='spectrum'?'請填寫活動名稱與核心陳述。':'請填寫活動名稱與核心問題。';
-    for(const [key,min,max] of counts[type] ?? []) {
-      const size=lines(a.fields[key]).length;
-      if(size<min||size>max) return '「'+s.fields.find(([name])=>name===key)[1]+'」需要 '+(min===max?min:min+'–'+max)+' 行。';
-      if(key==='words' && new Set(lines(a.fields[key])).size!==size) return '請移除詞庫中重複的詞。';
-    }
-    if(type==='venn'&&a.fields.setA===a.fields.setB) return '請為兩個集合填寫不同的名稱。';
-    if(Object.values(a.fields).some(v=>!v)) return '請填寫此策略所需的欄位。';
-    return '';
-  }
   function updatePreview() {
-    const a = data(), error = validate(a);
+    const a = data(), error = validateActivity(a);
     form.querySelector('.error').textContent = error;
     if(error) return;
     const draft = main.querySelector('#preview-content');
@@ -107,7 +240,7 @@ function edit(type,id) {
   };
   form.onsubmit = ev => {
     ev.preventDefault();
-    const a = data(), error = validate(a);
+    const a = data(), error = validateActivity(a);
     form.querySelector('.error').textContent = error;
     if(error) return;
     upsert('activities',a);
