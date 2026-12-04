@@ -1,4 +1,4 @@
-import { strategies, lines, prompts } from '../strategies.js';
+import { strategies, lines, prompts, vennRegions } from '../strategies.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -8,11 +8,12 @@ const hash = async value => Array.from(new Uint8Array(await crypto.subtle.digest
 
 function validActivity(a) {
   if(!a || !Object.hasOwn(strategies,a.strategy) || !tokenPattern.test(a.id) ||
-    !text(a.title,140) || !text(a.question,2500) || !optionalText(a.materials,2500) || !optionalText(a.unit,140)) return false;
+    (a.requireReason!==undefined && typeof a.requireReason!=='boolean') || !text(a.title,140) || !text(a.question,2500) || !optionalText(a.materials,2500) || !optionalText(a.unit,140)) return false;
   const limits={
     corners:{options:[4,4]},quadrant:{cards:[4,4]},perspectives:{roles:[2,5],columns:[2,4]},
-    relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]},evidence:{statements:[1,8]}
+    relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]}
   };
+  if(a.strategy==='venn'&&a.fields?.setA===a.fields?.setB) return false;
   return strategies[a.strategy].fields.every(([name])=>{
     const value=a.fields?.[name], range=limits[a.strategy]?.[name];
     if(!text(value,range?2500:140)) return false;
@@ -35,7 +36,7 @@ function validAnswers(a, answers) {
     return new Set(placements).size===4 && placements.every(word=>words.includes(word));
   }
   if(a.strategy==='venn') {
-    const zones=['只有 '+f.setA,'兩者共有','只有 '+f.setB,'兩者皆無'];
+    const zones=Object.values(vennRegions(f));
     return /^(All｜A 的所有特徵都在 B|Some｜A 與 B 有共同特徵，也有 A 獨有的特徵|None｜A 與 B 沒有共同特徵)$/.test(answers.relation)
       && keys.slice(1).every(([key])=>zones.includes(answers[key]));
   }
@@ -98,8 +99,8 @@ export default {
         return json({session,responses:results.map(answerData)});
       }
       if(row.visible) {
-        const {results}=await db.prepare('SELECT participant,reason FROM responses WHERE session_id=? AND round=? ORDER BY created').bind(id,row.round).all();
-        session.responses=results;
+        const {results}=await db.prepare('SELECT participant,answer_json,reason FROM responses WHERE session_id=? AND round=? ORDER BY created').bind(id,row.round).all();
+        session.responses=results.map(({participant,answer_json,reason})=>({participant,answers:JSON.parse(answer_json),reason}));
       }
       return json(session);
     }
@@ -116,12 +117,12 @@ export default {
     if(responsesPath&&method==='POST') {
       const r=await body();
       const a=JSON.parse(row.activity);
-      if(!r||r.session!==id||!text(r.participant,30)||!text(r.reason,2500)||!validAnswers(a,r.answers)) return json({error:'請完成所有題目。'},400);
+      if(!r||r.session!==id||!text(r.participant,30)||!optionalText(r.reason,2500)||(a.requireReason!==false&&!r.reason.trim())||!validAnswers(a,r.answers)) return json({error:'請完成所有題目。'},400);
       if(!row.open||r.round!==row.round) return json({error:'這一輪已結束。請重新開啟老師的學生連結。'},409);
       const write=await db.prepare(`INSERT INTO responses (session_id,round,participant,answer_json,reason,created)
         SELECT id,round,?,?,?,? FROM sessions WHERE id=? AND open=1 AND round=?
         ON CONFLICT(session_id,round,participant) DO UPDATE SET answer_json=excluded.answer_json,reason=excluded.reason,created=excluded.created`)
-        .bind(r.participant.trim(),JSON.stringify(r.answers),r.reason.trim(),new Date().toISOString(),id,r.round).run();
+        .bind(r.participant.trim(),JSON.stringify(r.answers),a.requireReason===false?'':r.reason.trim(),new Date().toISOString(),id,r.round).run();
       return write.meta.changes ? json({ok:true},201) : json({error:'這一輪已結束。'},409);
     }
     return json({error:'無法執行這個動作。'},405);

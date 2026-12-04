@@ -1,5 +1,5 @@
-import { strategies, lines, prompts } from './strategies.js';
-import { api, encode, decode, download, csv, uid } from './transport.js?v=2';
+import { strategies, lines, prompts, legacyEvidence, vennRegions } from './strategies.js?v=3';
+import { api, encode, decode, download, csv, uid } from './transport.js?v=3';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#nav');
@@ -8,7 +8,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;',
 const read = key => { try { return JSON.parse(localStorage.getItem('social-tool:' + key)) ?? []; } catch { return []; } };
 const save = (key, value) => localStorage.setItem('social-tool:' + key, JSON.stringify(value));
 const upsert = (key, item) => save(key, [item, ...read(key).filter(old => old.id !== item.id)]);
-const badge = type => { const s = strategies[type]; return '<span class="strategy-badge '+s.color+'"><span aria-hidden="true">'+s.icon+'</span> '+s.title+'</span>'; };
+const badge = type => { const s = strategies[type] ?? legacyEvidence; return '<span class="strategy-badge '+s.color+'"><span aria-hidden="true">'+s.icon+'</span> '+s.title+'</span>'; };
 const fields = (name, label, value = '', options = {}) => '<label class="field"><span>'+esc(label)+'</span>'+(options.area ? '<textarea' : '<input')+' name="'+name+'" placeholder="'+esc(options.placeholder ?? '')+'" maxlength="'+(options.area ? 2500 : 140)+'" '+(options.required ? 'required ' : '')+(options.area ? 'rows="'+(options.rows ?? 4)+'">'+esc(value)+'</textarea>' : 'value="'+esc(value)+'">')+'</label>';
 const heading = (title, desc, right = '') => '<div class="section-head"><div><h1>'+esc(title)+'</h1><p>'+esc(desc)+'</p></div>'+right+'</div>';
 const href = (...parts) => '#'+parts.map(encodeURIComponent).join('/');
@@ -16,6 +16,7 @@ const url = hash => location.href.split('#')[0]+hash;
 const byId = (key,id) => read(key).find(item=>item.id===id);
 let routeVersion = 0;
 let timer;
+let peerTimer;
 
 function toast(message) {
   notice.textContent = message;
@@ -49,7 +50,7 @@ function activities() {
   main.innerHTML = heading('我的活動','找回已儲存的題目，或用同一份活動替另一個班開課。','<a class="button primary" href="#library">新增活動</a>')+
     '<label class="field search"><span>搜尋活動</span><input type="search" placeholder="輸入活動名稱、單元或策略"></label><div class="stack" id="activity-list"></div>';
   function render(query='') {
-    const items = read('activities').filter(a=>[a.title,a.unit,(strategies[a.strategy]?.title??'')].join(' ').toLowerCase().includes(query.toLowerCase().trim()));
+    const items = read('activities').filter(a=>Object.hasOwn(strategies,a.strategy)).filter(a=>[a.title,a.unit,(strategies[a.strategy]?.title??'')].join(' ').toLowerCase().includes(query.toLowerCase().trim()));
     main.querySelector('#activity-list').innerHTML = items.length ? items.map(a=>'<article class="list-card"><div>'+badge(a.strategy)+'<h2>'+esc(a.title)+'</h2><p>'+esc(a.unit || a.question)+'</p></div><div class="actions"><a class="button primary" href="'+href('launch',a.id)+'">開始上課</a><a class="button secondary" href="'+href('edit',a.strategy,a.id)+'">編輯</a><button class="button secondary" data-copy="'+a.id+'">複製活動</button></div></article>').join('') : '<div class="empty">'+(query?'找不到符合條件的活動。':'還沒有儲存活動。從策略庫選一個策略開始備課。')+'</div>';
   }
   main.querySelector('input').addEventListener('input',ev=>render(ev.target.value));
@@ -65,10 +66,11 @@ function activities() {
 
 function edit(type,id) {
   const s = Object.hasOwn(strategies,type) ? strategies[type] : null, old = byId('activities',id);
+  if(type==='evidence') return missing('資料判讀已從策略庫移除，已建立的場次仍可從課堂紀錄查看。');
   if(!s || (id && !old)) return missing();
   main.innerHTML = '<a class="back" href="#'+(old?'activities':'library')+'">'+(old?'我的活動':'策略庫')+'</a>'+heading(old?'編輯活動':'新增活動',s.summary)+'<div class="editor"><form class="panel" id="editor">'+badge(type)+
     fields('title','活動名稱',old?.title,{required:true})+fields('unit','年級或單元',old?.unit,{placeholder:'例如：五年級・土地利用'})+
-    fields('question','核心問題',old?.question,{area:true,required:true,rows:2})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
+    fields('question',type==='spectrum'?'核心陳述':'核心問題',old?.question,{area:true,required:true,rows:2,placeholder:type==='spectrum'?'用最強的肯定或否定陳述，例如「這是最有效的方法」':''})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
     s.fields.map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB'].includes(name),rows:3})).join('')+
     '<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
   const form = main.querySelector('#editor');
@@ -77,13 +79,14 @@ function edit(type,id) {
     return {id:old?.id ?? uid(),strategy:type,title:values.title,unit:values.unit,question:values.question,materials:values.materials,fields:Object.fromEntries(s.fields.map(([name])=>[name,values[name]]))};
   }
   function validate(a) {
-    const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]],evidence:[['statements',1,8]]};
-    if(!a.title||!a.question) return '請填寫活動名稱與核心問題。';
+    const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]]};
+    if(!a.title||!a.question) return type==='spectrum'?'請填寫活動名稱與核心陳述。':'請填寫活動名稱與核心問題。';
     for(const [key,min,max] of counts[type] ?? []) {
       const size=lines(a.fields[key]).length;
       if(size<min||size>max) return '「'+s.fields.find(([name])=>name===key)[1]+'」需要 '+(min===max?min:min+'–'+max)+' 行。';
       if(key==='words' && new Set(lines(a.fields[key])).size!==size) return '請移除詞庫中重複的詞。';
     }
+    if(type==='venn'&&a.fields.setA===a.fields.setB) return '請為兩個集合填寫不同的名稱。';
     if(Object.values(a.fields).some(v=>!v)) return '請填寫此策略所需的欄位。';
     return '';
   }
@@ -114,19 +117,103 @@ function edit(type,id) {
   if(old) updatePreview();
 }
 
+function viewpointTable(fields, cell) {
+  const columns=lines(fields.columns);
+  const head=columns.map(column=>'<th scope="col">'+esc(column)+'</th>').join('');
+  const rows=lines(fields.roles).map((role,i)=>'<tr><th scope="row">'+esc(role)+'</th>'+
+    columns.map((column,j)=>'<td>'+cell(i,j,role+'／'+column)+'</td>').join('')+'</tr>').join('');
+  return '<div class="table-wrap"><table class="view-table"><caption>觀點圖表</caption><thead><tr><th scope="col">角色</th>'+
+    head+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
+}
+
+function causeMap(fields, slot) {
+  const nodes=lines(fields.nodes).map((name,i)=>'<div class="cause-node node'+i+'"><span class="node-label">'+esc(name)+'</span>'+
+    slot(i,name)+'</div>').join('');
+  const arrows=[1,2,3].map(i=>'<span class="connector causal-'+i+'" aria-hidden="true">➜</span>').join('');
+  return '<div class="diagram-scroll"><div class="cause-map" role="group" aria-label="因果關係導圖">'+arrows+nodes+'</div></div>';
+}
+
+function vennMap(fields, slot) {
+  const regions=vennRegions(fields);
+  const circles='<div class="venn-circle circle-a"></div><div class="venn-circle circle-b"></div>';
+  const zones=['a','both','b'].map(key=>'<div class="venn-zone zone-'+key+'"><strong>'+esc(regions[key])+'</strong>'+slot(key,regions[key])+'</div>').join('');
+  return '<div class="diagram-scroll"><div class="venn-map" role="group" aria-label="文氏圖">'+circles+zones+'</div></div>'+
+    '<div class="venn-none"><strong>'+esc(regions.none)+'</strong>'+slot('none',regions.none)+'</div>';
+}
+
+function answerSummary(activity, answers) {
+  const {strategy,fields}=activity;
+  if(!answers) return '';
+  const word=value=>'<span class="answer-word">'+esc(value||'—')+'</span>';
+  if(strategy==='relations') return causeMap(fields,i=>word(answers['node'+i]));
+  if(strategy==='venn') {
+    const words=lines(fields.words);
+    return vennMap(fields,(_,label)=>{
+      const placed=words.filter((_,i)=>answers['word'+i]===label);
+      return '<div class="peer-words">'+(placed.length?placed.map(word).join(''):word(''))+'</div>';
+    })+'<p class="peer-choice"><strong>集合關係</strong> '+esc(answers.relation)+'</p>';
+  }
+  if(strategy==='perspectives') return viewpointTable(fields,(i,j)=>esc(answers['cell'+i+'-'+j]));
+  if(strategy==='spectrum') {
+    const value=Number(answers.choice);
+    return '<div class="spectrum peer-spectrum"><strong>表態位置 '+esc(value)+'／100</strong>'+
+      '<meter min="0" max="100" value="'+esc(value)+'" aria-label="表態位置"></meter>'+
+      '<div class="endpoints"><span>'+esc(fields.left)+'</span><span>'+esc(fields.right)+'</span></div></div>';
+  }
+  return '<dl class="peer-selection">'+prompts(activity).map(([key,label])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(answers[key]??'')+'</dd></div>').join('')+'</dl>';
+}
+
+function showPeers(root, session, version) {
+  let last;
+  let loading;
+  function render(responses) {
+    const signature=JSON.stringify(responses??null);
+    if(signature===last) return;
+    last=signature;
+    root.innerHTML=responses?'<section class="peer-section"><h2>同儕回覆</h2>'+
+      (responses.length?'<div class="stack">'+responses.map(r=>'<article class="panel peer-card"><h3>'+esc(r.participant)+'</h3>'+
+        answerSummary(session.activity,r.answers)+(r.reason?'<p class="peer-reason"><strong>原因</strong> '+esc(r.reason)+'</p>':'')+
+        '</article>').join('')+'</div>':'<div class="empty">這一輪還沒有回覆。</div>')+'</section>':'';
+  }
+  async function refresh() {
+    if(!session.online||version!==routeVersion||loading) return;
+    loading=true;
+    clearTimeout(peerTimer);
+    try {
+      const current=await api.call('/sessions/'+session.id);
+      if(version===routeVersion) render(current.round===session.round?current.responses:undefined);
+    } catch {
+      if(version===routeVersion) render(undefined);
+    } finally {
+      loading=false;
+      if(version===routeVersion) peerTimer=setTimeout(refresh,5000);
+    }
+  }
+  render(session.responses);
+  if(session.online) peerTimer=setTimeout(refresh,5000);
+  return refresh;
+}
+
 function interaction(a) {
   const f=a.fields;
   if(a.strategy==='corners'||a.strategy==='quadrant') {
     return '<fieldset class="choice-grid"><legend>'+(a.strategy==='corners'?'選擇立場':'選出性質不同的一項')+'</legend>'+lines(f.options??f.cards).map((value,i)=>'<label class="choice"><input type="radio" name="choice" value="'+esc(value)+'" required><span class="letter">'+String.fromCharCode(65+i)+'</span><span>'+esc(value)+'</span></label>').join('')+'</fieldset>';
   }
   if(a.strategy==='spectrum') return '<div class="spectrum"><label for="spectrum">你的立場 <output>50</output></label><input id="spectrum" type="range" name="choice" min="0" max="100" value="50"><div class="endpoints"><span>'+esc(f.left)+'</span><span>'+esc(f.right)+'</span></div></div>';
-  if(a.strategy==='perspectives') return '<div class="table-wrap"><table class="view-table"><caption>觀點圖表</caption><thead><tr><th scope="col">角色</th>'+lines(f.columns).map(column=>'<th scope="col">'+esc(column)+'</th>').join('')+'</tr></thead><tbody>'+lines(f.roles).map((role,i)=>'<tr><th scope="row">'+esc(role)+'</th>'+lines(f.columns).map((column,j)=>'<td><textarea name="cell'+i+'-'+j+'" aria-label="'+esc(role+'／'+column)+'" maxlength="500" rows="3" required></textarea></td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  if(a.strategy==='perspectives') return viewpointTable(f,(i,j,label)=>'<textarea name="cell'+i+'-'+j+'" aria-label="'+esc(label)+'" maxlength="500" rows="3" required></textarea>');
   if(a.strategy==='evidence') return '<div class="stack">'+lines(f.statements).map((label,i)=>'<fieldset class="evidence"><legend>'+esc(label)+'</legend><label class="field"><span>判斷</span><select name="category'+i+'" required><option value="">請選擇</option><option>可查證的敘述</option><option>觀點</option><option>資訊不足</option></select></label>'+fields('check'+i,'如何查證？','',{required:true})+'</fieldset>').join('')+'</div>';
   const bank = '<p class="interaction-help">拖曳詞卡到圖上，也可先點詞卡、再點空格。已放好的詞卡可以移回詞庫。</p><div class="word-bank" aria-label="概念詞庫"></div>';
+  const inputs='<div class="slot-fields"></div>';
   if(a.strategy==='relations') {
-    return bank+'<div class="diagram-scroll"><div class="cause-map" aria-label="原因指向事件，事件再分別指向兩個影響"><span class="connector causal-1" aria-hidden="true">➜</span><span class="connector causal-2" aria-hidden="true">➜</span><span class="connector causal-3" aria-hidden="true">➜</span>'+lines(f.nodes).map((name,i)=>'<div class="cause-node node'+i+'"><span class="node-label">'+esc(name)+'</span><button type="button" class="drop-slot" data-node="'+i+'" aria-label="'+esc(name)+'">放入詞卡</button></div>').join('')+'</div></div><div class="slot-fields"></div>';
+    return bank+causeMap(f,(i,name)=>'<button type="button" class="drop-slot" data-node="'+i+'" aria-label="'+esc(name)+'">放入詞卡</button>')+inputs;
   }
-  return bank+'<div class="diagram-scroll"><div class="venn-map" aria-label="文氏圖"><div class="venn-circle circle-a"></div><div class="venn-circle circle-b"></div><div class="venn-zone zone-a"><strong>只有 '+esc(f.setA)+'</strong><div class="drop-slot" data-zone="a"></div></div><div class="venn-zone zone-both"><strong>兩者共有</strong><div class="drop-slot" data-zone="both"></div></div><div class="venn-zone zone-b"><strong>只有 '+esc(f.setB)+'</strong><div class="drop-slot" data-zone="b"></div></div></div></div><div class="venn-none"><strong>兩者皆無</strong><div class="drop-slot" data-zone="none"></div></div><label class="field"><span>集合 A「'+esc(f.setA)+'」與集合 B「'+esc(f.setB)+'」的關係</span><select name="relation" required><option value="">請選擇</option><option>All｜A 的所有特徵都在 B</option><option>Some｜A 與 B 有共同特徵，也有 A 獨有的特徵</option><option>None｜A 與 B 沒有共同特徵</option></select></label><div class="slot-fields"></div>';
+  if(a.strategy==='venn') {
+    const map=vennMap(f,(key)=>'<div class="drop-slot" data-zone="'+key+'"></div>');
+    return bank+map+'<label class="field"><span>集合 A「'+esc(f.setA)+'」與集合 B「'+esc(f.setB)+'」的關係</span>'+
+      '<select name="relation" required><option value="">請選擇</option><option>All｜A 的所有特徵都在 B</option>'+
+      '<option>Some｜A 與 B 有共同特徵，也有 A 獨有的特徵</option><option>None｜A 與 B 沒有共同特徵</option></select></label>'+inputs;
+  }
+  return '';
 }
 
 function bindInteraction(root,a) {
@@ -137,7 +224,7 @@ function bindInteraction(root,a) {
   const bank=root.querySelector('.word-bank');
   const nodes=[...root.querySelectorAll('[data-node]')], zones=[...root.querySelectorAll('[data-zone]')];
   const placements=new Map();
-  const zoneNames={a:'只有 '+a.fields.setA,both:'兩者共有',b:'只有 '+a.fields.setB,none:'兩者皆無'};
+  const zoneNames=vennRegions(a.fields);
   let selected=null;
   function chip(index) {
     return '<button type="button" class="chip" draggable="true" aria-pressed="'+(selected===index)+'" data-word="'+index+'">'+esc(words[index])+'</button>';
@@ -202,8 +289,8 @@ function bindInteraction(root,a) {
 
 function launch(id) {
   const a=byId('activities',id);
-  if(!a) return missing();
-  main.innerHTML='<a class="back" href="#activities">我的活動</a>'+heading('開始上課',a.title)+'<form class="panel narrow">'+fields('className','班級或場次名稱','',{required:true,placeholder:'例如：六年甲班'})+'<label class="field"><span>作答方式</span><select name="mode"><option value="group">小組</option><option value="individual">個人</option></select></label><button class="button primary">建立場次</button><p class="error" role="alert"></p></form>';
+  if(!a || !Object.hasOwn(strategies,a.strategy)) return missing();
+  main.innerHTML='<a class="back" href="#activities">我的活動</a>'+heading('開始上課',a.title)+'<form class="panel narrow">'+fields('className','班級或場次名稱','',{required:true,placeholder:'例如：六年甲班'})+'<label class="field"><span>作答方式</span><select name="mode"><option value="group">小組</option><option value="individual">個人</option></select></label><label class="field"><span>是否要求說明原因</span><select name="requireReason"><option value="yes">需要說明原因（必填）</option><option value="no">不需要說明原因</option></select></label><button class="button primary">建立場次</button><p class="error" role="alert"></p></form>';
   main.querySelector('form').onsubmit=async ev=>{
     ev.preventDefault();
     const form=ev.currentTarget, submit=form.querySelector('button');
@@ -211,7 +298,7 @@ function launch(id) {
     const values=new FormData(form);
     const className=values.get('className').trim();
     if(!className) { form.querySelector('.error').textContent='請輸入場次名稱。'; submit.disabled=false; return; }
-    const base={id:uid(),teacherKey:uid()+uid(),activity:a,className,mode:values.get('mode'),created:new Date().toISOString()};
+    const base={id:uid(),teacherKey:uid()+uid(),activity:{...a,requireReason:values.get('requireReason')==='yes'},className,mode:values.get('mode'),created:new Date().toISOString()};
     try {
       const session=api.enabled ? await api.call('/sessions',{...base}) : {...base,online:false,open:true,round:1};
       upsert('sessions',session);
@@ -307,20 +394,28 @@ async function sessionPage(id,version) {
 function validResponse(r,s) {
   const keys=prompts(s.activity);
   return r?.session===s.id && typeof r.participant==='string' && r.participant.length<=30 &&
-    typeof r.reason==='string' && r.reason.length<=2500 && r.reason.trim() && Number.isInteger(r.round) && r.round>0 &&
+    typeof r.reason==='string' && r.reason.length<=2500 && (s.activity.requireReason===false || r.reason.trim()) && Number.isInteger(r.round) && r.round>0 &&
     r.id===s.id+':'+r.round+':'+r.participant && Number.isFinite(Date.parse(r.created)) &&
     keys.every(([key])=>typeof r.answers?.[key]==='string' && r.answers[key].length<=2500 && r.answers[key].trim());
 }
 
 async function join(token,version) {
   let s;
-  try { s=token?.length===32 ? await api.call('/sessions/'+token) : decode(token); } catch { return missing('無法開啟場次。請向老師確認學生連結。'); }
+  try { s=token?.length===32 ? await api.call('/sessions/'+token) : decode(token); } catch { if(version===routeVersion) missing('無法開啟場次。請向老師確認學生連結。'); return; }
   if(version!==routeVersion) return;
-  if(!s?.activity||!Object.hasOwn(strategies,s.activity.strategy)) return missing('學生連結有誤。請向老師確認。');
+  if(!s?.activity||!(Object.hasOwn(strategies,s.activity.strategy)||s.activity.strategy==='evidence')) return missing('學生連結有誤。請向老師確認。');
   const a=s.activity, participant=s.mode==='individual'?'座號':'組別';
+  const requireReason=a.requireReason!==false;
+  const reasonPrompt={
+    corners:'你為什麼選擇這個立場？',
+    quadrant:'你為什麼認為這一項的性質不同？',
+    spectrum:'你為什麼選擇光譜上的這個位置？'
+  };
   main.innerHTML='<section class="student-intro">'+badge(a.strategy)+heading(a.title,'第 '+s.round+' 輪')+'<p class="prompt">'+esc(a.question)+'</p>'+(a.materials?'<details><summary>閱讀補充資料</summary><p class="materials">'+esc(a.materials)+'</p></details>':'')+'</section>'+
-    (s.open?'<form class="student-form panel">'+fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'})+interaction(a)+fields('reason','討論理由','',{area:true,required:true,rows:3,placeholder:'說明你們怎麼判斷，並寫下理由或證據。'})+'<button class="button primary">送出回覆</button><p class="error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">本輪已停止收件。</p>')+
-    (s.responses?.length?'<section class="results"><h2>同學的討論理由</h2><div class="stack">'+s.responses.map(r=>'<article class="list-card"><div><h3>'+esc(r.participant)+'</h3><p>'+esc(r.reason)+'</p></div></article>').join('')+'</div></section>':'');
+    (s.open?'<form class="student-form panel">'+fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'})+interaction(a)+(requireReason?fields('reason','說明原因','',{area:true,required:true,rows:3,placeholder:reasonPrompt[a.strategy]??'說明你的判斷、理由或證據。'}):'')+'<button class="button primary">送出回覆</button><p class="error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">本輪已停止收件。</p>')+
+    '<div id="peer-responses"></div>';
+  const peerRoot=main.querySelector('#peer-responses');
+  const peerRefresh=showPeers(peerRoot,s,version);
   const form=main.querySelector('form');
   if(!form) return;
   form.elements.participant.maxLength=30;
@@ -328,17 +423,18 @@ async function join(token,version) {
   form.onsubmit=async ev=>{
     ev.preventDefault();
     const values=new FormData(form);
-    const who=values.get('participant').trim(), reason=values.get('reason').trim();
+    const who=values.get('participant').trim(), reason=String(values.get('reason')??'').trim();
     const answers=Object.fromEntries(prompts(a).map(([key])=>[key,String(values.get(key)??'').trim()]));
     const r={id:s.id+':'+s.round+':'+who,session:s.id,participant:who,round:s.round,answers,reason,created:new Date().toISOString()};
     const error=form.querySelector('.error'), output=form.querySelector('.submission'), submit=form.querySelector('button[type="submit"],button.primary');
     error.textContent=''; output.textContent='';
-    if(!who||!validResponse(r,s)) { error.textContent='請完成所有空格和討論理由，再送出。'; return; }
+    if(!who||!validResponse(r,s)) { error.textContent=requireReason?'請完成作答並填寫原因，再送出。':'請完成作答再送出。'; return; }
     submit.disabled=true;
     try {
       if(s.online) {
         await api.call('/sessions/'+s.id+'/responses',r);
         output.textContent='已送出回覆。';
+        await peerRefresh();
       } else {
         upsert('responses',r);
         output.innerHTML='<strong>回覆已完成</strong><p>下載回覆檔後，交給老師匯入。</p><button class="button secondary" type="button">下載回覆檔</button>';
@@ -355,6 +451,7 @@ function missing(message='找不到這份活動或場次。') {
 
 function route() {
   const version=++routeVersion;
+  clearTimeout(peerTimer);
   let parts;
   try { parts=location.hash.slice(1).split('/').map(decodeURIComponent); }
   catch { return missing(); }
