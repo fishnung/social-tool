@@ -31,11 +31,12 @@ function links(active, student) {
 
 function library() {
   const groups = ['全部','觀點與立場','分類與辨析','歸納與推論'];
-  main.innerHTML='<section class="hero"><div class="hero-content"><h1>從一個好問題，<br><em>開始探究。</em></h1>'+
-    '<p>選一種探究策略，把自己的課堂題目變成學生可以一起完成的任務。</p>'+
+  main.innerHTML='<section class="hero" aria-labelledby="site-title">'+
+    '<h1 id="site-title" class="visually-hidden">社會課探究工具箱</h1>'+
+    '<figure class="hero-visual"><img src="./exploration.webp?v=9" width="1400" height="788" fetchpriority="high" alt="插圖描繪一只裝著臺灣地圖、筆記和指南針的探究工具箱，四周是人與社會、文化、歷史、地理和環境的場景。"></figure>'+
+    '<div class="hero-dock"><p>把課堂題目變成學生可以一起完成的探究任務。</p>'+
     '<div class="actions wrap hero-actions"><button class="button primary" id="browse-strategies">瀏覽策略</button>'+
-    '<a class="button secondary" href="#activities">我的活動</a></div></div>'+
-    '<figure class="hero-visual"><img src="./exploration.webp" width="660" height="687" alt=""></figure></section>'+
+    '<a class="button secondary" href="#activities">我的活動</a></div></div></section>'+
     '<section class="library" aria-labelledby="library-title"><div class="section-head"><div><h2 id="library-title" tabindex="-1">策略庫</h2>'+
     '<p>依這堂課要練習的思考能力篩選，或直接套用一個策略。</p></div></div><div class="tabs" aria-label="篩選策略">'+
     groups.map((group,i)=>'<button class="tab" data-group="'+group+'" aria-pressed="'+(!i)+'">'+group+'</button>').join('')+
