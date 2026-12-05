@@ -13,7 +13,22 @@ if(!database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name
   database.exec(readFileSync(new URL('../migrations/0001_classrooms.sql',import.meta.url),'utf8'));
 }
 
+if(!database.prepare("SELECT name FROM pragma_table_info('sessions') WHERE name='archived'").get()) {
+  database.exec(readFileSync(new URL('../migrations/0002_archive_sessions.sql',import.meta.url),'utf8'));
+}
+
 const DB={
+  async batch(statements) {
+    database.exec('BEGIN');
+    try {
+      const result=statements.map(statement=>statement.run());
+      database.exec('COMMIT');
+      return result;
+    } catch(error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+  },
   prepare(sql) {
     const statement=database.prepare(sql);
     return {bind:(...args)=>({

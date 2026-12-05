@@ -34,7 +34,11 @@ export const api={
     let result;
     try { result=await response.json(); }
     catch { throw Error('課堂收件服務暫時無法使用。'); }
-    if(!response.ok) throw Error(result.error??'課堂收件服務暫時無法使用。');
+    if(!response.ok) {
+      const error=Error(result.error??'課堂收件服務暫時無法使用。');
+      error.status=response.status;
+      throw error;
+    }
     return result;
   }
 };

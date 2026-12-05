@@ -45,7 +45,7 @@ function validAnswers(a, answers) {
 }
 
 function sessionData(row, key) {
-  const data={id:row.id,activity:JSON.parse(row.activity),mode:row.mode,round:row.round,open:Boolean(row.open),online:true};
+  const data={id:row.id,activity:JSON.parse(row.activity),mode:row.mode,round:row.round,open:Boolean(row.open)&&!row.archived,archived:Boolean(row.archived),online:true};
   return key ? {...data,teacherKey:key,className:row.class_name,created:row.created,visible:Boolean(row.visible)} : data;
 }
 
@@ -62,7 +62,7 @@ export default {
     const json=(body,status=200)=>Response.json(body,{status,headers});
     if(origin&&!allowed.has(origin)) return json({error:'來源未獲授權。'},403);
     if(request.method==='OPTIONS') {
-      return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Methods':'GET, POST, PATCH, OPTIONS'}});
+      return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Methods':'GET, POST, PATCH, DELETE, OPTIONS'}});
     }
     const route=new URL(request.url).pathname.match(/^(?:\/api)?\/sessions(?:\/([a-f0-9]{32})(\/responses)?)?$/);
     if(!route) return json({error:'找不到服務。'},404);
@@ -98,19 +98,33 @@ export default {
         const {results}=await db.prepare('SELECT * FROM responses WHERE session_id=? ORDER BY round, created').bind(id).all();
         return json({session,responses:results.map(answerData)});
       }
-      if(row.visible) {
+      if(row.visible&&!row.archived) {
         const {results}=await db.prepare('SELECT participant,answer_json,reason FROM responses WHERE session_id=? AND round=? ORDER BY created').bind(id,row.round).all();
         session.responses=results.map(({participant,answer_json,reason})=>({participant,answers:JSON.parse(answer_json),reason}));
       }
       return json(session);
     }
+    if(!responsesPath&&method==='DELETE') {
+      if(!teacher) return json({error:'無法刪除教師場次。'},403);
+      await db.batch([
+        db.prepare('DELETE FROM responses WHERE session_id=? AND EXISTS (SELECT 1 FROM sessions WHERE id=? AND teacher_hash=?)').bind(id,id,row.teacher_hash),
+        db.prepare('DELETE FROM sessions WHERE id=? AND teacher_hash=?').bind(id,row.teacher_hash)
+      ]);
+      return json({ok:true});
+    }
     if(!responsesPath&&method==='PATCH'&&teacher) {
       const patch=await body();
       if(!patch||typeof patch!=='object'||Array.isArray(patch)||
         (patch.round!==undefined && patch.round!==row.round+1)||
-        ['open','visible'].some(k=>patch[k]!==undefined&&typeof patch[k]!=='boolean')) return json({error:'場次已更新，請重新整理後再試。'},409);
-      const next=await db.prepare('UPDATE sessions SET round=?,open=?,visible=? WHERE id=? AND round=? RETURNING *')
-        .bind(patch.round??row.round,Number(patch.open??Boolean(row.open)),Number(patch.visible??Boolean(row.visible)),id,row.round).first();
+        ['open','visible','archived'].some(k=>patch[k]!==undefined&&typeof patch[k]!=='boolean')) return json({error:'場次已更新，請重新整理後再試。'},409);
+      const archived=patch.archived??Boolean(row.archived);
+      if((archived||row.archived)&&(patch.open||patch.visible||patch.round!==undefined)) {
+        return json({error:'請先解除封存，再調整收件或回合。'},409);
+      }
+      const open=!archived&&(patch.open??Boolean(row.open));
+      const visible=!archived&&(patch.visible??Boolean(row.visible));
+      const next=await db.prepare('UPDATE sessions SET round=?,open=?,visible=?,archived=? WHERE id=? AND round=? AND archived=? RETURNING *')
+        .bind(patch.round??row.round,Number(open),Number(visible),Number(archived),id,row.round,row.archived).first();
       if(!next) return json({error:'場次已更新，請重新整理後再試。'},409);
       return json(sessionData(next,key));
     }
@@ -118,9 +132,10 @@ export default {
       const r=await body();
       const a=JSON.parse(row.activity);
       if(!r||r.session!==id||!text(r.participant,30)||!optionalText(r.reason,2500)||(a.requireReason!==false&&!r.reason.trim())||!validAnswers(a,r.answers)) return json({error:'請完成所有題目。'},400);
+      if(row.archived) return json({error:'此場次已封存。'},409);
       if(!row.open||r.round!==row.round) return json({error:'這一輪已結束。請重新開啟老師的學生連結。'},409);
       const write=await db.prepare(`INSERT INTO responses (session_id,round,participant,answer_json,reason,created)
-        SELECT id,round,?,?,?,? FROM sessions WHERE id=? AND open=1 AND round=?
+        SELECT id,round,?,?,?,? FROM sessions WHERE id=? AND open=1 AND archived=0 AND round=?
         ON CONFLICT(session_id,round,participant) DO UPDATE SET answer_json=excluded.answer_json,reason=excluded.reason,created=excluded.created`)
         .bind(r.participant.trim(),JSON.stringify(r.answers),a.requireReason===false?'':r.reason.trim(),new Date().toISOString(),id,r.round).run();
       return write.meta.changes ? json({ok:true},201) : json({error:'這一輪已結束。'},409);

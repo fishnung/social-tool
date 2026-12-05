@@ -1,5 +1,5 @@
 import { strategies, lines, prompts, legacyEvidence, vennRegions } from './strategies.js?v=3';
-import { api, encode, decode, download, csv, uid } from './transport.js?v=3';
+import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#nav');
@@ -443,9 +443,18 @@ function launch(id) {
   };
 }
 
-function historyPage() {
-  const items=read('sessions');
-  main.innerHTML=heading('課堂紀錄','查看各班場次與已收集的討論結果。')+'<div class="stack">'+(items.length?items.map(s=>'<article class="list-card"><div>'+badge(s.activity.strategy)+'<h2>'+esc(s.activity.title)+'</h2><p>'+esc(s.className)+' · '+esc(new Date(s.created).toLocaleDateString('zh-TW'))+'</p></div><a class="button secondary" href="'+href('session',s.id)+'">查看場次</a></article>').join(''):'<div class="empty">還沒有課堂場次。</div>')+'</div>';
+function historyPage(archived) {
+  const items=read('sessions').filter(s=>Boolean(s.archived)===archived);
+  const tabs='<nav class="tabs" aria-label="課堂紀錄分類">'+
+    '<a class="tab" href="#history" '+(!archived?'aria-current="page"':'')+'>未封存</a>'+
+    '<a class="tab" href="#history/archived" '+(archived?'aria-current="page"':'')+'>已封存</a></nav>';
+  main.innerHTML=heading('課堂紀錄','查看各班場次與已收集的討論結果。')+tabs+'<div class="stack">'+
+    (items.length?items.map(s=>'<article class="list-card"><div>'+badge(s.activity.strategy)+'<h2>'+esc(s.activity.title)+'</h2>'+
+      '<p>'+esc(s.className)+' · '+esc(new Date(s.created).toLocaleDateString('zh-TW'))+'</p></div><div class="actions wrap">'+
+      '<a class="button secondary" href="'+href('session',s.id)+'">查看場次</a>'+
+      '<a class="button secondary" href="'+href('session',s.id,archived?'restore':'archive')+'">'+(archived?'解除封存':'封存')+'</a>'+
+      '<a class="button danger" href="'+href('session',s.id,'delete')+'">刪除</a></div></article>').join(''):
+      '<div class="empty">'+(archived?'目前沒有已封存場次。':'目前沒有未封存場次。')+'</div>')+'</div>';
 }
 
 function responseRows(session,responses) {
@@ -457,23 +466,98 @@ function publicSession(s) {
   return {id:s.id,activity:s.activity,mode:s.mode,round:s.round,online:s.online,open:s.open};
 }
 
-async function sessionPage(id,version) {
+async function sessionPage(id,version,initialAction) {
   let s=byId('sessions',id);
-  if(!s) return missing();
+  if(!s) return missing('找不到這個課堂場次。');
   let responses=[];
+  let hasLoaded=false;
   const offlineResponses=()=>read('responses').filter(r=>r.session===id);
   function render() {
     const link=s.online?url(href('join',id)):url(href('join',encode(publicSession(s))));
-    main.innerHTML='<a class="back" href="#history">課堂紀錄</a>'+heading(s.activity.title,s.className+'・第 '+s.round+' 輪')+
-      '<section class="panel session-panel">'+badge(s.activity.strategy)+'<h2>學生連結</h2><p>'+esc(s.online?(s.open?'收件中':'已停止收件'):'檔案收件模式。學生送出後可下載回覆檔，由老師匯入。')+'</p><div class="share"><input aria-label="學生連結" readonly value="'+esc(link)+'"><button class="button primary" id="copy-link">複製學生連結</button><a class="button secondary" target="_blank" rel="noopener" href="'+esc(link)+'">開啟學生頁</a></div><div class="actions wrap">'+
-      (s.online?'<button id="refresh" class="button secondary">更新回覆</button><button id="toggle" class="button secondary">'+(s.open?'停止收件':'重新開放')+'</button><button id="visibility" class="button secondary">'+(s.visible?'暫停公開同儕回覆':'公開同儕回覆')+'</button>':'<label class="button secondary" for="import">匯入回覆檔</label><input id="import" type="file" accept=".json,application/json" multiple hidden>')+
-      '<button id="next" class="button secondary">開啟下一輪</button><button id="export" class="button secondary" '+(responses.length?'':'disabled')+'>下載 CSV</button></div><p class="error" role="alert"></p></section>'+
-      '<section class="results"><h2>討論結果 <span>'+responses.length+' 筆</span></h2>'+(responses.length?'<div class="stack">'+responses.map(r=>'<article class="list-card result"><div><h3>'+esc(r.participant)+' <span>第 '+r.round+' 輪</span></h3><dl>'+prompts(s.activity).map(([key,label])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(r.answers[key]??'')+'</dd></div>').join('')+'</dl><p>'+esc(r.reason)+'</p></div></article>').join('')+'</div>':'<div class="empty">目前沒有回覆。</div>')+'</section>';
+    const historyHref=s.archived?'#history/archived':'#history';
+    const linkPanel=s.archived?'<p>此場次已封存。你仍可查看及下載既有回覆。</p>':
+      '<h2>學生連結</h2><p>'+esc(s.online?(s.open?'收件中':'已停止收件'):'檔案收件模式。學生送出後可下載回覆檔，由老師匯入。')+'</p>'+
+      '<div class="share"><input aria-label="學生連結" readonly value="'+esc(link)+'"><button class="button primary" id="copy-link">複製學生連結</button><a class="button secondary" target="_blank" rel="noopener" href="'+esc(link)+'">開啟學生頁</a></div>';
+    const collection=s.archived?'':(s.online?
+      '<button id="refresh" class="button secondary">更新回覆</button><button id="toggle" class="button secondary">'+(s.open?'停止收件':'重新開放')+'</button><button id="visibility" class="button secondary">'+(s.visible?'暫停公開同儕回覆':'公開同儕回覆')+'</button>':
+      '<label class="button secondary" for="import">匯入回覆檔</label><input id="import" type="file" accept=".json,application/json" multiple hidden>')+
+      '<button id="next" class="button secondary">開啟下一輪</button>';
+    main.innerHTML='<a class="back" href="'+historyHref+'">課堂紀錄</a>'+heading(s.activity.title,s.className+'・第 '+s.round+' 輪'+(s.archived?'・已封存':''))+
+      '<section class="panel session-panel">'+badge(s.activity.strategy)+linkPanel+'<div class="actions wrap session-actions">'+collection+
+      '<button id="export" class="button secondary" '+(responses.length?'':'disabled')+'>下載 CSV</button>'+
+      '<button id="session-archive" class="button secondary" '+(hasLoaded?'':'disabled')+'>'+(s.archived?'解除封存':'封存場次')+'</button>'+
+      '<button id="session-delete" class="button danger" '+(hasLoaded?'':'disabled')+'>刪除場次</button></div><p class="error session-error" role="alert"></p></section>'+
+      '<section class="results"><h2>討論結果 <span>'+responses.length+' 筆</span></h2>'+
+      (responses.length?'<div class="stack">'+responses.map(r=>'<article class="list-card result"><div><h3>'+esc(r.participant)+' <span>第 '+r.round+' 輪</span></h3><dl>'+prompts(s.activity).map(([key,label])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(r.answers[key]??'')+'</dd></div>').join('')+'</dl><p>'+esc(r.reason)+'</p></div></article>').join('')+'</div>':'<div class="empty">目前沒有回覆。</div>')+'</section>'+
+      '<dialog class="panel activity-dialog" aria-labelledby="session-dialog-title" aria-describedby="session-dialog-description">'+
+      '<form id="session-decision"><h2 id="session-dialog-title"></h2><p id="session-dialog-description"></p><p class="error" role="alert"></p>'+
+      '<div class="actions wrap"><button type="button" class="button secondary" id="session-cancel" autofocus>取消</button>'+
+      '<button type="button" class="button secondary" id="session-backup">下載 CSV</button>'+
+      '<button class="button" id="session-confirm"></button></div></form></dialog>';
+    const dialog=main.querySelector('dialog');
+    const confirm=main.querySelector('#session-confirm');
+    const cancel=main.querySelector('#session-cancel');
+    const backup=main.querySelector('#session-backup');
+    const title=main.querySelector('#session-dialog-title');
+    const description=main.querySelector('#session-dialog-description');
+    const downloadResults=()=>download('探究討論-'+s.className+'.csv',csv(responseRows(s,responses)),'text/csv;charset=utf-8');
+    let action;
+
+    function ask(nextAction) {
+      action=nextAction;
+      const deleting=action==='delete';
+      const restoring=action==='restore';
+      title.textContent=deleting?'刪除場次':restoring?'解除封存':'封存場次';
+      description.textContent='「'+s.activity.title+'」・'+s.className+'。'+(deleting?
+        ' 刪除後無法復原，場次和所有回覆都會移除。需要留存時，請先下載 CSV。':
+        restoring?(s.online?' 場次會回到「未封存」，可再手動開放收件。':' 場次會回到「未封存」，可再開啟下一輪。'):' 場次會移到「已封存」，停止收件與同儕公開，既有回覆可繼續查看及下載。');
+      confirm.className='button '+(deleting?'danger-solid':'primary');
+      confirm.textContent=deleting?'確認刪除':restoring?'確認解除封存':'確認封存';
+      backup.hidden=!deleting||!responses.length;
+      dialog.querySelector('.error').textContent='';
+      dialog.showModal();
+    }
+    cancel.onclick=()=>dialog.close();
+    backup.onclick=downloadResults;
+    main.querySelector('#export').onclick=downloadResults;
+    main.querySelector('#session-archive').onclick=()=>ask(s.archived?'restore':'archive');
+    main.querySelector('#session-delete').onclick=()=>ask('delete');
+    dialog.oncancel=event=>{ if(confirm.disabled) event.preventDefault(); };
+    main.querySelector('#session-decision').onsubmit=async event=>{
+      event.preventDefault();
+      confirm.disabled=cancel.disabled=true;
+      try {
+        if(action==='delete') {
+          if(s.online) {
+            try { await api.call('/sessions/'+id,null,s.teacherKey,'DELETE'); }
+            catch(error) { if(error.status!==404) throw error; }
+          } else save('responses',read('responses').filter(r=>r.session!==id));
+          save('sessions',read('sessions').filter(item=>item.id!==id));
+        } else {
+          const archived=action==='archive';
+          const patch={archived,open:false,visible:false};
+          s=s.online?await api.call('/sessions/'+id,patch,s.teacherKey,'PATCH'):{...s,...patch};
+          upsert('sessions',s);
+        }
+        if(version!==routeVersion) return;
+        dialog.close();
+        location.hash=action==='archive'||(action==='delete'&&s.archived)?'#history/archived':'#history';
+        toast(action==='delete'?'已刪除場次與回覆':action==='archive'?'已封存場次':'已解除封存');
+      } catch(error) {
+        dialog.querySelector('.error').textContent=error.message;
+        confirm.disabled=cancel.disabled=false;
+      }
+    };
+    if(hasLoaded&&['archive','restore','delete'].includes(initialAction)) {
+      const nextAction=initialAction;
+      initialAction=null;
+      if(nextAction==='delete'||(nextAction==='restore')===Boolean(s.archived)) ask(nextAction);
+    }
+    if(s.archived) return;
     main.querySelector('#copy-link').onclick=async()=>{
       try { await navigator.clipboard.writeText(link); toast('已複製學生連結'); }
       catch { main.querySelector('.share input').select(); toast('連結已選取，可手動複製。'); }
     };
-    main.querySelector('#export').onclick=()=>download('探究討論-'+s.className+'.csv',csv(responseRows(s,responses)),'text/csv;charset=utf-8');
     main.querySelector('#next').onclick=()=>change({round:s.round+1,open:true,visible:false});
     if(s.online) {
       main.querySelector('#toggle').onclick=()=>change({open:!s.open});
@@ -503,7 +587,7 @@ async function sessionPage(id,version) {
       else s={...s,...patch};
       upsert('sessions',s);
       await refresh();
-    } catch(err) { main.querySelector('.error').textContent=err.message; }
+    } catch(err) { if(version===routeVersion) main.querySelector('.session-error').textContent=err.message; }
   }
   async function refresh() {
     try {
@@ -513,11 +597,13 @@ async function sessionPage(id,version) {
         upsert('sessions',s);
         responses=result.responses;
       } else responses=offlineResponses();
+      hasLoaded=true;
       if(version===routeVersion) render();
     } catch(err) {
       if(version===routeVersion) {
+        hasLoaded=err.status===404;
         render();
-        main.querySelector('.error').textContent=err.message;
+        main.querySelector('.session-error').textContent=err.message;
       }
     }
   }
@@ -545,7 +631,7 @@ async function join(token,version) {
     spectrum:'你為什麼選擇光譜上的這個位置？'
   };
   main.innerHTML='<section class="student-intro">'+badge(a.strategy)+heading(a.title,'第 '+s.round+' 輪')+'<p class="prompt">'+esc(a.question)+'</p>'+(a.materials?'<details><summary>閱讀補充資料</summary><p class="materials">'+esc(a.materials)+'</p></details>':'')+'</section>'+
-    (s.open?'<form class="student-form panel">'+fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'})+interaction(a)+(requireReason?fields('reason','說明原因','',{area:true,required:true,rows:3,placeholder:reasonPrompt[a.strategy]??'說明你的判斷、理由或證據。'}):'')+'<button class="button primary">送出回覆</button><p class="error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">本輪已停止收件。</p>')+
+    (s.open?'<form class="student-form panel">'+fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'})+interaction(a)+(requireReason?fields('reason','說明原因','',{area:true,required:true,rows:3,placeholder:reasonPrompt[a.strategy]??'說明你的判斷、理由或證據。'}):'')+'<button class="button primary">送出回覆</button><p class="error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">'+(s.archived?'此場次已封存。':'本輪已停止收件。')+'</p>')+
     '<div id="peer-responses"></div>';
   const peerRoot=main.querySelector('#peer-responses');
   const peerRefresh=showPeers(peerRoot,s,version);
@@ -594,8 +680,8 @@ function route() {
   if(page==='activities') activities();
   else if(page==='edit') edit(arg,id);
   else if(page==='launch') launch(arg);
-  else if(page==='history') historyPage();
-  else if(page==='session') sessionPage(arg,version);
+  else if(page==='history') historyPage(arg==='archived');
+  else if(page==='session') sessionPage(arg,version,id);
   else if(page==='join') join(arg,version);
   else library();
   window.scrollTo({top:0});
