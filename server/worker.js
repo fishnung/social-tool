@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, vennRegions } from '../strategies.js';
+import { strategies, lines, prompts, vennRegions, attainmentRegions } from '../strategies.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -11,7 +11,7 @@ function validActivity(a) {
     (a.requireReason!==undefined && typeof a.requireReason!=='boolean') || !text(a.title,140) || !text(a.question,2500) || !optionalText(a.materials,2500) || !optionalText(a.unit,140)) return false;
   const limits={
     corners:{options:[4,4]},quadrant:{cards:[4,4]},perspectives:{roles:[2,5],columns:[2,4]},
-    relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]}
+    relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]},attainment:{words:[4,16]}
   };
   if(a.strategy==='venn'&&a.fields?.setA===a.fields?.setB) return false;
   return strategies[a.strategy].fields.every(([name])=>{
@@ -39,6 +39,10 @@ function validAnswers(a, answers) {
     const zones=Object.values(vennRegions(f));
     return /^(All｜A 的所有特徵都在 B|Some｜A 與 B 有共同特徵，也有 A 獨有的特徵|None｜A 與 B 沒有共同特徵)$/.test(answers.relation)
       && keys.slice(1).every(([key])=>zones.includes(answers[key]));
+  }
+  if(a.strategy==='attainment') {
+    const zones=Object.values(attainmentRegions);
+    return lines(f.words).every((_,i)=>zones.includes(answers['word'+i]));
   }
   if(a.strategy==='evidence') return keys.filter(([key])=>key.startsWith('category')).every(([key])=>['可查證的敘述','觀點','資訊不足'].includes(answers[key]));
   return true;

@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, legacyEvidence, vennRegions } from './strategies.js?v=3';
+import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields } from './strategies.js?v=6';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
 
 const main = document.querySelector('#main');
@@ -195,10 +195,10 @@ function activities() {
 function validateActivity(a) {
   if(!a || !Object.hasOwn(strategies,a.strategy) || !a.fields) return '活動格式有誤。';
   const type=a.strategy, s=strategies[type];
-  const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]]};
+  const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]],attainment:[['words',4,16]]};
   const textFields=[a.title,a.unit,a.question,a.materials,...s.fields.map(([name])=>a.fields[name])];
   if(textFields.some(value=>typeof value!=='string')) return '活動欄位格式有誤。';
-  if(!a.title.trim()||!a.question.trim()) return type==='spectrum'?'請填寫活動名稱與核心陳述。':'請填寫活動名稱與核心問題。';
+  if(!a.title.trim()||!a.question.trim()) return s.statement?'請填寫活動名稱與核心陳述。':'請填寫活動名稱與核心問題。';
   for(const [key,min,max] of counts[type] ?? []) {
     const size=lines(a.fields[key]).length;
     if(size<min||size>max) return '「'+s.fields.find(([name])=>name===key)[1]+'」需要 '+(min===max?min:min+'–'+max)+' 行。';
@@ -215,8 +215,8 @@ function edit(type,id) {
   if(!s || (id && !old)) return missing();
   main.innerHTML = '<a class="back" href="#'+(old?'activities':'library')+'">'+(old?'我的活動':'策略庫')+'</a>'+heading(old?'編輯活動':'新增活動',s.summary)+'<div class="editor"><form class="panel" id="editor">'+badge(type)+
     fields('title','活動名稱',old?.title,{required:true})+fields('unit','年級或單元',old?.unit,{placeholder:'例如：五年級・土地利用'})+
-    fields('question',type==='spectrum'?'核心陳述':'核心問題',old?.question,{area:true,required:true,rows:2,placeholder:type==='spectrum'?'用最強的肯定或否定陳述，例如「這是最有效的方法」':''})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
-    s.fields.map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB'].includes(name),rows:3})).join('')+
+    fields('question',s.statement?'核心陳述':'核心問題',old?.question,{area:true,required:true,rows:2,placeholder:s.statement?'用最強的肯定或否定陳述，例如「這是最有效的方法」':''})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
+    s.fields.map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
     '<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
   const form = main.querySelector('#editor');
   function data() {
@@ -274,18 +274,32 @@ function vennMap(fields, slot) {
     '<div class="venn-none"><strong>'+esc(regions.none)+'</strong>'+slot('none',regions.none)+'</div>';
 }
 
+function attainmentMap(slot) {
+  return '<div class="attainment-grid">'+Object.entries(attainmentRegions).map(([key,label])=>
+    '<section class="attainment-zone" role="group" aria-label="'+label+'"><h3>'+label+'</h3>'+slot(key,label)+'</section>'
+  ).join('')+'</div>';
+}
+
+function frayerMap(concept, cell) {
+  return '<section class="frayer-map" aria-label="弗萊爾模型"><p class="frayer-concept"><strong>'+esc(concept)+'</strong></p>'+
+    '<div class="frayer-grid">'+frayerFields.map(([key,label,hint])=>cell(key,label,hint)).join('')+'</div></section>';
+}
+
 function answerSummary(activity, answers) {
   const {strategy,fields}=activity;
   if(!answers) return '';
   const word=value=>'<span class="answer-word">'+esc(value||'—')+'</span>';
   if(strategy==='relations') return causeMap(fields,i=>word(answers['node'+i]));
-  if(strategy==='venn') {
-    const words=lines(fields.words);
-    return vennMap(fields,(_,label)=>{
-      const placed=words.filter((_,i)=>answers['word'+i]===label);
-      return '<div class="peer-words">'+(placed.length?placed.map(word).join(''):word(''))+'</div>';
-    })+'<p class="peer-choice"><strong>集合關係</strong> '+esc(answers.relation)+'</p>';
-  }
+  const placedWords=(_,label)=>{
+    const placed=lines(fields.words).filter((_,i)=>answers['word'+i]===label);
+    return '<div class="peer-words">'+(placed.length?placed.map(word).join(''):word(''))+'</div>';
+  };
+  if(strategy==='venn') return vennMap(fields,placedWords)+'<p class="peer-choice"><strong>集合關係</strong> '+esc(answers.relation)+'</p>';
+  if(strategy==='attainment') return attainmentMap(placedWords)+
+    '<dl class="peer-selection attainment-findings"><div><dt>共同特徵</dt><dd>'+esc(answers.features)+'</dd></div>'+
+    '<div><dt>推想的概念名稱</dt><dd>'+esc(answers.conceptName)+'</dd></div></dl>';
+  if(strategy==='frayer') return frayerMap(fields.concept,(key,label)=>
+    '<div class="frayer-cell"><h4>'+label+'</h4><p>'+esc(answers[key])+'</p></div>');
   if(strategy==='perspectives') return viewpointTable(fields,(i,j)=>esc(answers['cell'+i+'-'+j]));
   if(strategy==='spectrum') {
     const value=Number(answers.choice);
@@ -335,8 +349,13 @@ function interaction(a) {
   if(a.strategy==='spectrum') return '<div class="spectrum"><label for="spectrum">你的立場 <output>50</output></label><input id="spectrum" type="range" name="choice" min="0" max="100" value="50"><div class="endpoints"><span>'+esc(f.left)+'</span><span>'+esc(f.right)+'</span></div></div>';
   if(a.strategy==='perspectives') return viewpointTable(f,(i,j,label)=>'<textarea name="cell'+i+'-'+j+'" aria-label="'+esc(label)+'" maxlength="500" rows="3" required></textarea>');
   if(a.strategy==='evidence') return '<div class="stack">'+lines(f.statements).map((label,i)=>'<fieldset class="evidence"><legend>'+esc(label)+'</legend><label class="field"><span>判斷</span><select name="category'+i+'" required><option value="">請選擇</option><option>可查證的敘述</option><option>觀點</option><option>資訊不足</option></select></label>'+fields('check'+i,'如何查證？','',{required:true})+'</fieldset>').join('')+'</div>';
+  if(a.strategy==='frayer') return frayerMap(f.concept,(key,label,hint)=>
+    '<div class="frayer-cell">'+fields(key,label,'',{area:true,required:true,rows:3,placeholder:hint})+'</div>');
   const bank = '<p class="interaction-help">拖曳詞卡到圖上，也可先點詞卡、再點空格。已放好的詞卡可以移回詞庫。</p><div class="word-bank" aria-label="概念詞庫"></div>';
   const inputs='<div class="slot-fields"></div>';
+  if(a.strategy==='attainment') return bank+attainmentMap(key=>'<div class="drop-slot" data-zone="'+key+'"></div>')+inputs+
+    fields('features','共同特徵','',{area:true,required:true,rows:3,placeholder:'這些例子有哪些共同點？'})+
+    fields('conceptName','推想的概念名稱','',{required:true,placeholder:'試著為這個概念取名'});
   if(a.strategy==='relations') {
     return bank+causeMap(f,(i,name)=>'<button type="button" class="drop-slot" data-node="'+i+'" aria-label="'+esc(name)+'">放入詞卡</button>')+inputs;
   }
@@ -352,12 +371,12 @@ function interaction(a) {
 function bindInteraction(root,a) {
   const slider=root.querySelector('input[type="range"]');
   if(slider) slider.oninput=()=>root.querySelector('output').value=slider.value;
-  if(!['relations','venn'].includes(a.strategy)) return;
+  if(!['relations','venn','attainment'].includes(a.strategy)) return;
   const words=lines(a.fields.words);
   const bank=root.querySelector('.word-bank');
   const nodes=[...root.querySelectorAll('[data-node]')], zones=[...root.querySelectorAll('[data-zone]')];
   const placements=new Map();
-  const zoneNames=vennRegions(a.fields);
+  const zoneNames=a.strategy==='attainment'?attainmentRegions:vennRegions(a.fields);
   let selected=null;
   function chip(index) {
     return '<button type="button" class="chip" draggable="true" aria-pressed="'+(selected===index)+'" data-word="'+index+'">'+esc(words[index])+'</button>';
