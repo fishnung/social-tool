@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields } from './strategies.js?v=6';
+import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping } from './strategies.js?v=7';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
 
 const main = document.querySelector('#main');
@@ -195,7 +195,7 @@ function activities() {
 function validateActivity(a) {
   if(!a || !Object.hasOwn(strategies,a.strategy) || !a.fields) return '活動格式有誤。';
   const type=a.strategy, s=strategies[type];
-  const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]],attainment:[['words',4,16]]};
+  const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]],attainment:[['words',4,16]],grouping:[['words',3,16]]};
   const textFields=[a.title,a.unit,a.question,a.materials,...s.fields.map(([name])=>a.fields[name])];
   if(textFields.some(value=>typeof value!=='string')) return '活動欄位格式有誤。';
   if(!a.title.trim()||!a.question.trim()) return s.statement?'請填寫活動名稱與核心陳述。':'請填寫活動名稱與核心問題。';
@@ -285,10 +285,28 @@ function frayerMap(concept, cell) {
     '<div class="frayer-grid">'+frayerFields.map(([key,label,hint])=>cell(key,label,hint)).join('')+'</div></section>';
 }
 
+function groupAnswer(activity, value) {
+  const words=lines(activity.fields.words);
+  return (readGrouping(activity,value)??[]).map(entry=>({
+    name:entry.name,description:entry.description,cards:entry.cards.map(index=>words[index])
+  }));
+}
+
+function reportValue(activity, key, value) {
+  if(key!=='grouping') return value??'';
+  return groupAnswer(activity,value).map(group=>[
+    group.name,group.description,group.cards.join('、')
+  ].join('\n')).join('\n\n');
+}
+
 function answerSummary(activity, answers) {
   const {strategy,fields}=activity;
   if(!answers) return '';
   const word=value=>'<span class="answer-word">'+esc(value||'—')+'</span>';
+  if(strategy==='grouping') return '<div class="open-group-grid">'+groupAnswer(activity,answers.grouping).map(group=>
+    '<section class="open-group"><h4>'+esc(group.name)+'</h4><p>'+esc(group.description)+'</p>'+
+    '<div class="peer-words">'+group.cards.map(word).join('')+'</div></section>'
+  ).join('')+'</div>';
   if(strategy==='relations') return causeMap(fields,i=>word(answers['node'+i]));
   const placedWords=(_,label)=>{
     const placed=lines(fields.words).filter((_,i)=>answers['word'+i]===label);
@@ -349,6 +367,10 @@ function interaction(a) {
   if(a.strategy==='spectrum') return '<div class="spectrum"><label for="spectrum">你的立場 <output>50</output></label><input id="spectrum" type="range" name="choice" min="0" max="100" value="50"><div class="endpoints"><span>'+esc(f.left)+'</span><span>'+esc(f.right)+'</span></div></div>';
   if(a.strategy==='perspectives') return viewpointTable(f,(i,j,label)=>'<textarea name="cell'+i+'-'+j+'" aria-label="'+esc(label)+'" maxlength="500" rows="3" required></textarea>');
   if(a.strategy==='evidence') return '<div class="stack">'+lines(f.statements).map((label,i)=>'<fieldset class="evidence"><legend>'+esc(label)+'</legend><label class="field"><span>判斷</span><select name="category'+i+'" required><option value="">請選擇</option><option>可查證的敘述</option><option>觀點</option><option>資訊不足</option></select></label>'+fields('check'+i,'如何查證？','',{required:true})+'</fieldset>').join('')+'</div>';
+  if(a.strategy==='grouping') return '<p class="interaction-help">先建立需要的類別，再拖曳詞卡，或點詞卡後按「放在這裡」。每類都要寫共同特徵和名稱。</p>'+
+    '<div class="word-bank" aria-label="待分類的詞卡"></div><div class="open-group-grid"></div>'+
+    '<div class="actions wrap open-group-toolbar"><button type="button" class="button secondary" data-add-group>新增類別</button></div>'+
+    '<input type="hidden" name="grouping">';
   if(a.strategy==='frayer') return frayerMap(f.concept,(key,label,hint)=>
     '<div class="frayer-cell">'+fields(key,label,'',{area:true,required:true,rows:3,placeholder:hint})+'</div>');
   const bank = '<p class="interaction-help">拖曳詞卡到圖上，也可先點詞卡、再點空格。已放好的詞卡可以移回詞庫。</p><div class="word-bank" aria-label="概念詞庫"></div>';
@@ -369,6 +391,10 @@ function interaction(a) {
 }
 
 function bindInteraction(root,a) {
+  if(a.strategy==='grouping') {
+    bindGrouping(root,a);
+    return;
+  }
   const slider=root.querySelector('input[type="range"]');
   if(slider) slider.oninput=()=>root.querySelector('output').value=slider.value;
   if(!['relations','venn','attainment'].includes(a.strategy)) return;
@@ -439,10 +465,120 @@ function bindInteraction(root,a) {
   render();
 }
 
+function bindGrouping(root, activity) {
+  const words=lines(activity.fields.words);
+  const bank=root.querySelector('.word-bank');
+  const grid=root.querySelector('.open-group-grid');
+  const add=root.querySelector('[data-add-group]');
+  const answer=root.querySelector('[name="grouping"]');
+  const placements=new Map();
+  const groups=[];
+  let index=1;
+  let selected=null;
+
+  function chip(card) {
+    return '<button type="button" class="chip" draggable="true" data-group-word="'+card+
+      '" aria-pressed="'+(selected===card)+'">'+esc(words[card])+'</button>';
+  }
+
+  function storeAnswer() {
+    answer.value=JSON.stringify(groups.map(group=>({
+      name:group.name.trim(),description:group.description.trim(),
+      cards:words.flatMap((_,card)=>placements.get(card)===group.id?[card]:[])
+    })));
+  }
+
+  function renderCards() {
+    bank.innerHTML='<span class="bank-label">待分類</span>'+words.map((_,card)=>placements.has(card)?'':chip(card)).join('')+
+      '<button type="button" class="return-word" data-group-target="bank">移回詞庫</button>';
+    for(const slot of grid.querySelectorAll('.open-group-drop')) {
+      const id=Number(slot.dataset.groupTarget);
+      slot.innerHTML=words.map((_,card)=>placements.get(card)===id?chip(card):'').join('')+
+        '<button type="button" class="place-word" data-group-target="'+id+'">放在這裡</button>';
+    }
+    storeAnswer();
+  }
+
+  function renderGroups() {
+    grid.innerHTML=groups.map((group,i)=>'<section class="open-group" role="group" aria-label="第 '+(i+1)+' 類">'+
+      '<div class="open-group-title"><h3>第 '+(i+1)+' 類</h3><button type="button" class="button subtle" data-remove-group="'+group.id+'"'+
+      (groups.length===1?' disabled':'')+'>移除類別</button></div>'+
+      '<div class="open-group-drop" data-group-target="'+group.id+'"></div>'+
+      '<label class="field"><span>共同特徵</span><textarea data-group-field="description" rows="2" maxlength="300" required>'+esc(group.description)+'</textarea></label>'+
+      '<label class="field"><span>類別名稱</span><input data-group-field="name" maxlength="80" required value="'+esc(group.name)+'"></label></section>').join('');
+    add.disabled=groups.length>=words.length;
+    renderCards();
+  }
+
+  function place(card,target) {
+    if(!Number.isInteger(card)||card<0||card>=words.length) return;
+    if(target==='bank') placements.delete(card);
+    else if(groups.some(group=>group.id===Number(target))) placements.set(card,Number(target));
+    selected=null;
+    renderCards();
+  }
+
+  function addGroup() {
+    const id=index++;
+    groups.push({id,name:'',description:''});
+    renderGroups();
+    return id;
+  }
+
+  add.onclick=()=>{
+    const id=addGroup();
+    grid.querySelector('button[data-group-target="'+id+'"]').focus();
+  };
+  grid.addEventListener('input',event=>{
+    const field=event.target.closest('[data-group-field]');
+    if(!field) return;
+    const id=Number(field.closest('section').querySelector('[data-remove-group]').dataset.removeGroup);
+    groups.find(group=>group.id===id)[field.dataset.groupField]=field.value;
+    storeAnswer();
+  });
+  root.addEventListener('click',event=>{
+    const remove=event.target.closest('[data-remove-group]');
+    const token=event.target.closest('[data-group-word]');
+    const target=event.target.closest('button[data-group-target]');
+    if(remove) {
+      const id=Number(remove.dataset.removeGroup);
+      groups.splice(groups.findIndex(group=>group.id===id),1);
+      for(const [card,assigned] of placements) if(assigned===id) placements.delete(card);
+      selected=null;
+      renderGroups();
+      add.focus();
+    } else if(token) {
+      const card=Number(token.dataset.groupWord);
+      selected=selected===card?null:card;
+      renderCards();
+      root.querySelector('[data-group-word="'+card+'"]').focus();
+    } else if(target&&selected!==null) {
+      const id=target.dataset.groupTarget;
+      place(selected,id);
+      root.querySelector('button[data-group-target="'+id+'"]').focus();
+    }
+  });
+  root.addEventListener('dragstart',event=>{
+    const token=event.target.closest('[data-group-word]');
+    if(token) event.dataTransfer.setData('text/social-tool-group-word',token.dataset.groupWord);
+  });
+  root.addEventListener('dragover',event=>{
+    if(event.target.closest('[data-group-target],.word-bank')&&event.dataTransfer.types.includes('text/social-tool-group-word')) event.preventDefault();
+  });
+  root.addEventListener('drop',event=>{
+    const target=event.target.closest('[data-group-target],.word-bank');
+    const card=event.dataTransfer.getData('text/social-tool-group-word');
+    if(!target||card==='') return;
+    event.preventDefault();
+    place(Number(card),target.dataset.groupTarget??'bank');
+  });
+  addGroup();
+}
+
 function launch(id) {
   const a=byId('activities',id);
   if(!a || !Object.hasOwn(strategies,a.strategy)) return missing();
-  main.innerHTML='<a class="back" href="#activities">我的活動</a>'+heading('開始上課',a.title)+'<form class="panel narrow">'+fields('className','班級或場次名稱','',{required:true,placeholder:'例如：六年甲班'})+'<label class="field"><span>作答方式</span><select name="mode"><option value="group">小組</option><option value="individual">個人</option></select></label><label class="field"><span>是否要求說明原因</span><select name="requireReason"><option value="yes">需要說明原因（必填）</option><option value="no">不需要說明原因</option></select></label><button class="button primary">建立場次</button><p class="error" role="alert"></p></form>';
+  main.innerHTML='<a class="back" href="#activities">我的活動</a>'+heading('開始上課',a.title)+'<form class="panel narrow">'+fields('className','班級或場次名稱','',{required:true,placeholder:'例如：六年甲班'})+'<label class="field"><span>作答方式</span><select name="mode"><option value="group">小組</option><option value="individual">個人</option></select></label><label class="field"><span>是否要求說明原因</span><select name="requireReason"><option value="yes">需要說明原因（必填）</option><option value="no" '+(strategies[a.strategy].reasonByDefault===false?'selected':'')+'>不需要說明原因</option></select></label><button class="button primary">建立場次</button><p class="error" role="alert"></p></form>';
   main.querySelector('form').onsubmit=async ev=>{
     ev.preventDefault();
     const form=ev.currentTarget, submit=form.querySelector('button');
@@ -478,7 +614,7 @@ function historyPage(archived) {
 
 function responseRows(session,responses) {
   const labels=prompts(session.activity);
-  return [['活動','核心問題','班級','回合','組別／座號',...labels.map(([,label])=>label),'討論理由','提交時間'],...responses.map(r=>[session.activity.title,session.activity.question,session.className,r.round,r.participant,...labels.map(([key])=>r.answers[key]??''),r.reason,new Date(r.created).toLocaleString('zh-TW')])];
+  return [['活動','核心問題','班級','回合','組別／座號',...labels.map(([,label])=>label),'討論理由','提交時間'],...responses.map(r=>[session.activity.title,session.activity.question,session.className,r.round,r.participant,...labels.map(([key])=>reportValue(session.activity,key,r.answers[key])),r.reason,new Date(r.created).toLocaleString('zh-TW')])];
 }
 
 function publicSession(s) {
@@ -507,7 +643,7 @@ async function sessionPage(id,version,initialAction) {
       '<button id="session-archive" class="button secondary" '+(hasLoaded?'':'disabled')+'>'+(s.archived?'解除封存':'封存場次')+'</button>'+
       '<button id="session-delete" class="button danger" '+(hasLoaded?'':'disabled')+'>刪除場次</button></div><p class="error session-error" role="alert"></p></section>'+
       '<section class="results"><h2>討論結果 <span>'+responses.length+' 筆</span></h2>'+
-      (responses.length?'<div class="stack">'+responses.map(r=>'<article class="list-card result"><div><h3>'+esc(r.participant)+' <span>第 '+r.round+' 輪</span></h3><dl>'+prompts(s.activity).map(([key,label])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(r.answers[key]??'')+'</dd></div>').join('')+'</dl><p>'+esc(r.reason)+'</p></div></article>').join('')+'</div>':'<div class="empty">目前沒有回覆。</div>')+'</section>'+
+      (responses.length?'<div class="stack">'+responses.map(r=>'<article class="list-card result"><div><h3>'+esc(r.participant)+' <span>第 '+r.round+' 輪</span></h3><dl>'+prompts(s.activity).map(([key,label])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(reportValue(s.activity,key,r.answers[key]))+'</dd></div>').join('')+'</dl><p>'+esc(r.reason)+'</p></div></article>').join('')+'</div>':'<div class="empty">目前沒有回覆。</div>')+'</section>'+
       '<dialog class="panel activity-dialog" aria-labelledby="session-dialog-title" aria-describedby="session-dialog-description">'+
       '<form id="session-decision"><h2 id="session-dialog-title"></h2><p id="session-dialog-description"></p><p class="error" role="alert"></p>'+
       '<div class="actions wrap"><button type="button" class="button secondary" id="session-cancel" autofocus>取消</button>'+
@@ -634,7 +770,8 @@ function validResponse(r,s) {
   return r?.session===s.id && typeof r.participant==='string' && r.participant.length<=30 &&
     typeof r.reason==='string' && r.reason.length<=2500 && (s.activity.requireReason===false || r.reason.trim()) && Number.isInteger(r.round) && r.round>0 &&
     r.id===s.id+':'+r.round+':'+r.participant && Number.isFinite(Date.parse(r.created)) &&
-    keys.every(([key])=>typeof r.answers?.[key]==='string' && r.answers[key].length<=2500 && r.answers[key].trim());
+    keys.every(([key])=>key==='grouping'?Boolean(readGrouping(s.activity,r.answers?.[key])):
+      typeof r.answers?.[key]==='string' && r.answers[key].length<=2500 && r.answers[key].trim());
 }
 
 async function join(token,version) {
@@ -666,7 +803,7 @@ async function join(token,version) {
     const r={id:s.id+':'+s.round+':'+who,session:s.id,participant:who,round:s.round,answers,reason,created:new Date().toISOString()};
     const error=form.querySelector('.error'), output=form.querySelector('.submission'), submit=form.querySelector('button[type="submit"],button.primary');
     error.textContent=''; output.textContent='';
-    if(!who||!validResponse(r,s)) { error.textContent=requireReason?'請完成作答並填寫原因，再送出。':'請完成作答再送出。'; return; }
+    if(!who||!validResponse(r,s)) { error.textContent=a.strategy==='grouping'?'請放好所有詞卡，並為每類填寫共同特徵與名稱。':requireReason?'請完成作答並填寫原因，再送出。':'請完成作答再送出。'; return; }
     submit.disabled=true;
     try {
       if(s.online) {

@@ -24,6 +24,16 @@ export const strategies = {
       words:'每天整理自己的抽屜\n參加全校朝會時依路線入場\n班上借用共用文具後放回原處\n放學時全校依指定校門離校\n班級討論時輪流發言\n所有訪客進入校園前先在警衛室登記'
     }
   },
+  grouping: {
+    title:'分類—描述—命名', icon:'▥', color:'purple', purpose:'分類與辨析', reasonByDefault:false,
+    summary:'自行決定類別數量，分類詞卡，描述各類的共同特徵並命名。',
+    fields:[['words','要分類的詞卡','每行一張，輸入 3–16 張詞卡']],
+    example:{
+      title:'社區場所可以怎麼分？',
+      question:'依你們選擇的方式，把這些社區場所分組。寫出每一組的共同特徵，再為它取一個名稱。',
+      words:'圖書館\n公園\n消防隊\n傳統市場\n運動中心\n衛生所\n火車站\n超級市場'
+    }
+  },
   frayer: {
     title:'弗萊爾模型', icon:'▧', color:'blue', purpose:'歸納與推論',
     summary:'把一個概念的定義、特徵、例子和非例子整理成四格。',
@@ -61,8 +71,29 @@ export function prompts(activity) {
     case 'venn': return [['relation','All–Some–None'],...lines(f.words).map((label,i)=>[`word${i}`,label])];
     case 'perspectives': return lines(f.roles).flatMap((role,i)=>lines(f.columns).map((column,j)=>[`cell${i}-${j}`,`${role}／${column}`]));
     case 'attainment': return [...lines(f.words).map((label,i)=>[`word${i}`,label]),['features','共同特徵'],['conceptName','推想的概念名稱']];
+    case 'grouping': return [['grouping','分類—描述—命名']];
     case 'frayer': return frayerFields.map(([key,label])=>[key,label]);
     case 'evidence': return lines(f.statements).flatMap((label,i)=>[[`category${i}`,`${label}／判斷`],[`check${i}`,`${label}／查證方式`]]);
     default: return [['choice','選擇']];
   }
+}
+
+
+export function readGrouping(activity, value) {
+  if(typeof value!=='string' || value.length>10000) return null;
+  let groups;
+  try { groups=JSON.parse(value); } catch { return null; }
+  const words=lines(activity.fields.words);
+  if(!Array.isArray(groups)||!groups.length||groups.length>words.length) return null;
+  const used=new Set();
+  for(const entry of groups) {
+    if(!entry || typeof entry.name!=='string' || !entry.name.trim() || entry.name.length>80 ||
+      typeof entry.description!=='string' || !entry.description.trim() || entry.description.length>300 ||
+      !Array.isArray(entry.cards) || !entry.cards.length) return null;
+    for(const index of entry.cards) {
+      if(!Number.isInteger(index)||index<0||index>=words.length||used.has(index)) return null;
+      used.add(index);
+    }
+  }
+  return used.size===words.length?groups:null;
 }

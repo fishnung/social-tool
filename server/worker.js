@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, vennRegions, attainmentRegions } from '../strategies.js';
+import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping } from '../strategies.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -11,7 +11,7 @@ function validActivity(a) {
     (a.requireReason!==undefined && typeof a.requireReason!=='boolean') || !text(a.title,140) || !text(a.question,2500) || !optionalText(a.materials,2500) || !optionalText(a.unit,140)) return false;
   const limits={
     corners:{options:[4,4]},quadrant:{cards:[4,4]},perspectives:{roles:[2,5],columns:[2,4]},
-    relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]},attainment:{words:[4,16]}
+    relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]},attainment:{words:[4,16]},grouping:{words:[3,16]}
   };
   if(a.strategy==='venn'&&a.fields?.setA===a.fields?.setB) return false;
   return strategies[a.strategy].fields.every(([name])=>{
@@ -25,6 +25,7 @@ function validActivity(a) {
 
 function validAnswers(a, answers) {
   if(!answers || Array.isArray(answers) || typeof answers!=='object') return false;
+  if(a.strategy==='grouping') return Object.keys(answers).length===1&&Boolean(readGrouping(a,answers.grouping));
   const keys=prompts(a);
   if(keys.length!==Object.keys(answers).length || !keys.every(([key])=>text(answers[key],2500))) return false;
   const f=a.fields;
