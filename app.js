@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping } from './strategies.js?v=7';
+import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting } from './strategies.js?v=8';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
 
 const main = document.querySelector('#main');
@@ -31,8 +31,19 @@ function links(active, student) {
 
 function library() {
   const groups = ['全部','觀點與立場','分類與辨析','歸納與推論'];
-  main.innerHTML = '<section class="hero"><div class="hero-content"><p class="hero-kicker">社會科探究教學</p><h1>從一個好問題，<br>開始探究。</h1><p>選擇策略、放入課堂題目，帶學生一起觀察、比較與推論。</p><a class="button primary" href="#activities">前往我的活動</a></div><div class="hero-graphic" aria-hidden="true"><div class="card-shape shape-one"><span>原因</span></div><div class="card-shape shape-two"><span>事件</span></div><div class="card-shape shape-three"><span>影響</span></div><div class="card-shape shape-four"><span>影響</span></div><i class="graphic-line line-one"></i><i class="graphic-line line-two"></i><i class="graphic-line line-three"></i><b class="hero-star">✳</b></div></section>'
-    +'<section class="library"><div class="section-head"><div><h2>策略庫</h2><p>依照這堂課想練習的思考能力，選一個策略開始。</p></div></div><div class="tabs" aria-label="篩選策略">'+groups.map((group,i)=>'<button class="tab" data-group="'+group+'" aria-pressed="'+(!i)+'">'+group+'</button>').join('')+'</div><div class="strategy-grid"></div></section>';
+  main.innerHTML='<section class="hero"><div class="hero-content"><h1>從一個好問題，<br><em>開始探究。</em></h1>'+
+    '<p>選一種探究策略，把自己的課堂題目變成學生可以一起完成的任務。</p>'+
+    '<div class="actions wrap hero-actions"><button class="button primary" id="browse-strategies">瀏覽策略</button>'+
+    '<a class="button secondary" href="#activities">我的活動</a></div></div>'+
+    '<figure class="hero-visual"><img src="./exploration.webp" width="660" height="687" alt=""></figure></section>'+
+    '<section class="library" aria-labelledby="library-title"><div class="section-head"><div><h2 id="library-title" tabindex="-1">策略庫</h2>'+
+    '<p>依這堂課要練習的思考能力篩選，或直接套用一個策略。</p></div></div><div class="tabs" aria-label="篩選策略">'+
+    groups.map((group,i)=>'<button class="tab" data-group="'+group+'" aria-pressed="'+(!i)+'">'+group+'</button>').join('')+
+    '</div><div class="strategy-grid"></div></section>';
+  main.querySelector('#browse-strategies').onclick=()=>{
+    main.querySelector('#library-title').focus({preventScroll:true});
+    main.querySelector('.library').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  };
   const grid = main.querySelector('.strategy-grid');
   function render(group) {
     grid.innerHTML = Object.entries(strategies).filter(([,s])=>group==='全部'||s.purpose===group).map(([key,s])=>'<article class="strategy-card"><div class="tile '+s.color+'" aria-hidden="true">'+s.icon+'</div><span class="purpose">'+s.purpose+'</span><h3>'+s.title+'</h3><p>'+s.summary+'</p><a class="button secondary" href="'+href('edit',key)+'" aria-label="套用'+s.title+'">套用策略</a></article>').join('');
@@ -204,6 +215,14 @@ function validateActivity(a) {
     if(size<min||size>max) return '「'+s.fields.find(([name])=>name===key)[1]+'」需要 '+(min===max?min:min+'–'+max)+' 行。';
     if(key==='words' && new Set(lines(a.fields[key])).size!==size) return '請移除詞庫中重複的詞。';
   }
+  if(type==='frayer') {
+    if(a.fields.mode!==undefined&&!['classic','scaffold'].includes(a.fields.mode)) return '請選擇弗萊爾模型的作答模式。';
+    if(isFrayerScaffold(a)) {
+      const cards=lines(a.fields.words);
+      if(typeof a.fields.words!=='string'||cards.length<4||cards.length>16) return '降階版需輸入 4–16 張分類詞卡。';
+      if(new Set(cards).size!==cards.length) return '請移除重複的分類詞卡。';
+    }
+  }
   if(type==='venn'&&a.fields.setA===a.fields.setB) return '請為兩個集合填寫不同的名稱。';
   if(s.fields.some(([name])=>!a.fields[name].trim())) return '請填寫此策略所需的欄位。';
   return '';
@@ -213,15 +232,34 @@ function edit(type,id) {
   const s = Object.hasOwn(strategies,type) ? strategies[type] : null, old = byId('activities',id);
   if(type==='evidence') return missing('資料判讀已從策略庫移除，已建立的場次仍可從課堂紀錄查看。');
   if(!s || (id && !old)) return missing();
+  const frayerSettings=type==='frayer'?'<fieldset class="mode-options"><legend>作答模式</legend>'+
+    '<label><input type="radio" name="frayerMode" value="classic" '+(old?.fields?.mode==='scaffold'?'':'checked')+'> 標準四格</label>'+
+    '<label><input type="radio" name="frayerMode" value="scaffold" '+(old?.fields?.mode==='scaffold'?'checked':'')+'> 降階版・先分類</label>'+
+    '<div id="frayer-cards">'+fields('words','分類詞卡',old?.fields?.words,{area:true,rows:4,placeholder:'混合例子與非例子，每行一張，共 4–16 張'})+'</div></fieldset>':'';
   main.innerHTML = '<a class="back" href="#'+(old?'activities':'library')+'">'+(old?'我的活動':'策略庫')+'</a>'+heading(old?'編輯活動':'新增活動',s.summary)+'<div class="editor"><form class="panel" id="editor">'+badge(type)+
     fields('title','活動名稱',old?.title,{required:true})+fields('unit','年級或單元',old?.unit,{placeholder:'例如：五年級・土地利用'})+
     fields('question',s.statement?'核心陳述':'核心問題',old?.question,{area:true,required:true,rows:2,placeholder:s.statement?'用最強的肯定或否定陳述，例如「這是最有效的方法」':''})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
     s.fields.map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
-    '<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
+    frayerSettings+'<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
   const form = main.querySelector('#editor');
+  const cardSettings=form.querySelector('#frayer-cards');
+  if(cardSettings) {
+    const syncMode=()=>{
+      const enabled=form.elements.frayerMode.value==='scaffold';
+      cardSettings.hidden=!enabled;
+      form.elements.words.disabled=!enabled;
+    };
+    form.querySelector('.mode-options').onchange=event=>{ if(event.target.name==='frayerMode') syncMode(); };
+    syncMode();
+  }
   function data() {
     const values = Object.fromEntries(Array.from(new FormData(form),([k,v])=>[k,v.trim()]));
-    return {id:old?.id ?? uid(),strategy:type,title:values.title,unit:values.unit,question:values.question,materials:values.materials,fields:Object.fromEntries(s.fields.map(([name])=>[name,values[name]]))};
+    const activityFields=Object.fromEntries(s.fields.map(([name])=>[name,values[name]]));
+    if(cardSettings) {
+      activityFields.mode=values.frayerMode;
+      if(values.frayerMode==='scaffold') activityFields.words=values.words;
+    }
+    return {id:old?.id ?? uid(),strategy:type,title:values.title,unit:values.unit,question:values.question,materials:values.materials,fields:activityFields};
   }
   function updatePreview() {
     const a = data(), error = validateActivity(a);
@@ -235,7 +273,13 @@ function edit(type,id) {
   main.querySelector('#preview').onclick = updatePreview;
   const sample = main.querySelector('#sample');
   if(sample) sample.onclick = () => {
-    for(const [key,value] of Object.entries(s.example)) if(!form.elements[key].value.trim()) form.elements[key].value=value;
+    const scaffold=cardSettings&&form.elements.frayerMode.value==='scaffold';
+    const example=scaffold?frayerScaffoldExample:s.example;
+    const otherExample=scaffold?s.example:frayerScaffoldExample;
+    for(const [key,value] of Object.entries(example)) {
+      const input=form.elements[key];
+      if(!input.value.trim()||(cardSettings&&input.value===otherExample[key])) input.value=value;
+    }
     updatePreview();
   };
   form.onsubmit = ev => {
@@ -316,6 +360,9 @@ function answerSummary(activity, answers) {
   if(strategy==='attainment') return attainmentMap(placedWords)+
     '<dl class="peer-selection attainment-findings"><div><dt>共同特徵</dt><dd>'+esc(answers.features)+'</dd></div>'+
     '<div><dt>推想的概念名稱</dt><dd>'+esc(answers.conceptName)+'</dd></div></dl>';
+  if(isFrayerScaffold(activity)) return '<section class="frayer-map"><p class="frayer-concept"><strong>'+esc(fields.concept)+'</strong></p>'+
+    attainmentMap(placedWords)+'<div class="frayer-grid frayer-peer-fields">'+frayerFields.slice(0,2).reverse().map(([key,label])=>
+      '<div class="frayer-cell"><h4>'+label+'</h4><p>'+esc(answers[key])+'</p></div>').join('')+'</div></section>';
   if(strategy==='frayer') return frayerMap(fields.concept,(key,label)=>
     '<div class="frayer-cell"><h4>'+label+'</h4><p>'+esc(answers[key])+'</p></div>');
   if(strategy==='perspectives') return viewpointTable(fields,(i,j)=>esc(answers['cell'+i+'-'+j]));
@@ -371,6 +418,7 @@ function interaction(a) {
     '<div class="word-bank" aria-label="待分類的詞卡"></div><div class="open-group-grid"></div>'+
     '<div class="actions wrap open-group-toolbar"><button type="button" class="button secondary" data-add-group>新增類別</button></div>'+
     '<input type="hidden" name="grouping">';
+  if(isFrayerScaffold(a)) return frayerScaffold(a);
   if(a.strategy==='frayer') return frayerMap(f.concept,(key,label,hint)=>
     '<div class="frayer-cell">'+fields(key,label,'',{area:true,required:true,rows:3,placeholder:hint})+'</div>');
   const bank = '<p class="interaction-help">拖曳詞卡到圖上，也可先點詞卡、再點空格。已放好的詞卡可以移回詞庫。</p><div class="word-bank" aria-label="概念詞庫"></div>';
@@ -390,6 +438,19 @@ function interaction(a) {
   return '';
 }
 
+function frayerScaffold(activity) {
+  return '<section class="frayer-map" aria-label="弗萊爾模型降階版"><p class="frayer-concept"><strong>'+esc(activity.fields.concept)+'</strong></p>'+
+    '<ol class="frayer-steps"><li aria-current="step">分類詞卡</li><li>寫特徵與定義</li></ol>'+
+    '<div data-frayer-step="sort"><p class="interaction-help">拖曳詞卡到「例子」或「非例子」，也可先點詞卡再點放置區。</p>'+
+    '<div class="word-bank" aria-label="分類詞卡"></div>'+
+    attainmentMap(key=>'<div class="drop-slot" data-zone="'+key+'"></div>')+
+    '<button type="button" class="button primary frayer-next">下一步：寫特徵與定義</button><p class="error frayer-sort-error" role="alert"></p></div>'+
+    '<div data-frayer-step="write" hidden><div class="frayer-sorted"></div><fieldset class="frayer-writing" disabled>'+
+    fields('features','特徵','',{area:true,required:true,rows:3,placeholder:'這些例子有哪些共同特徵？'})+
+    fields('definition','定義','',{area:true,required:true,rows:3,placeholder:'根據你找到的特徵，用自己的話定義這個概念。'})+
+    '</fieldset><button type="button" class="button secondary frayer-back">回上一步調整分類</button></div><div class="slot-fields"></div></section>';
+}
+
 function bindInteraction(root,a) {
   if(a.strategy==='grouping') {
     bindGrouping(root,a);
@@ -397,12 +458,13 @@ function bindInteraction(root,a) {
   }
   const slider=root.querySelector('input[type="range"]');
   if(slider) slider.oninput=()=>root.querySelector('output').value=slider.value;
-  if(!['relations','venn','attainment'].includes(a.strategy)) return;
+  const scaffold=isFrayerScaffold(a);
+  if(!scaffold&&!['relations','venn','attainment'].includes(a.strategy)) return;
   const words=lines(a.fields.words);
   const bank=root.querySelector('.word-bank');
   const nodes=[...root.querySelectorAll('[data-node]')], zones=[...root.querySelectorAll('[data-zone]')];
   const placements=new Map();
-  const zoneNames=a.strategy==='attainment'?attainmentRegions:vennRegions(a.fields);
+  const zoneNames=scaffold||a.strategy==='attainment'?attainmentRegions:vennRegions(a.fields);
   let selected=null;
   function chip(index) {
     return '<button type="button" class="chip" draggable="true" aria-pressed="'+(selected===index)+'" data-word="'+index+'">'+esc(words[index])+'</button>';
@@ -463,6 +525,46 @@ function bindInteraction(root,a) {
     put(Number(word),target.dataset.target??'bank');
   });
   render();
+  if(scaffold) bindFrayerSteps(root,a,words,placements);
+}
+
+function bindFrayerSteps(root, activity, words, placements) {
+  const sort=root.querySelector('[data-frayer-step="sort"]');
+  const write=root.querySelector('[data-frayer-step="write"]');
+  const writing=write.querySelector('fieldset');
+  const status=root.querySelectorAll('.frayer-steps li');
+  const next=sort.querySelector('button.frayer-next');
+  const submit=root.matches('form')?root.querySelector('.student-submit'):null;
+  const reason=root.querySelector('[name="reason"]');
+
+  function showWriting(ready) {
+    sort.hidden=ready;
+    write.hidden=!ready;
+    writing.disabled=!ready;
+    status[ready?0:1].removeAttribute('aria-current');
+    status[ready?1:0].setAttribute('aria-current','step');
+    if(submit) submit.disabled=submit.hidden=!ready;
+    if(reason) reason.disabled=reason.closest('.field').hidden=!ready;
+  }
+
+  next.onclick=()=>{
+    const choices=Object.fromEntries([...placements].map(([i,key])=>['word'+i,attainmentRegions[key]]));
+    const error=sort.querySelector('.frayer-sort-error');
+    if(!validFrayerSorting(activity.fields,choices)) {
+      error.textContent='請完成所有詞卡的分類，並在「例子」和「非例子」各放至少一張。';
+      return;
+    }
+    error.textContent='';
+    write.querySelector('.frayer-sorted').innerHTML=attainmentMap(key=>'<div class="peer-words">'+
+      words.filter((_,i)=>placements.get(i)===key).map(word=>'<span class="answer-word">'+esc(word)+'</span>').join('')+'</div>');
+    showWriting(true);
+    writing.querySelector('[name="features"]').focus();
+  };
+  write.querySelector('.frayer-back').onclick=()=>{
+    showWriting(false);
+    next.focus();
+  };
+  showWriting(false);
 }
 
 function bindGrouping(root, activity) {
@@ -767,6 +869,7 @@ async function sessionPage(id,version,initialAction) {
 
 function validResponse(r,s) {
   const keys=prompts(s.activity);
+  if(isFrayerScaffold(s.activity)&&(!r?.answers||!validFrayerSorting(s.activity.fields,r.answers))) return false;
   return r?.session===s.id && typeof r.participant==='string' && r.participant.length<=30 &&
     typeof r.reason==='string' && r.reason.length<=2500 && (s.activity.requireReason===false || r.reason.trim()) && Number.isInteger(r.round) && r.round>0 &&
     r.id===s.id+':'+r.round+':'+r.participant && Number.isFinite(Date.parse(r.created)) &&
@@ -787,7 +890,7 @@ async function join(token,version) {
     spectrum:'你為什麼選擇光譜上的這個位置？'
   };
   main.innerHTML='<section class="student-intro">'+badge(a.strategy)+heading(a.title,'第 '+s.round+' 輪')+'<p class="prompt">'+esc(a.question)+'</p>'+(a.materials?'<details><summary>閱讀補充資料</summary><p class="materials">'+esc(a.materials)+'</p></details>':'')+'</section>'+
-    (s.open?'<form class="student-form panel">'+fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'})+interaction(a)+(requireReason?fields('reason','說明原因','',{area:true,required:true,rows:3,placeholder:reasonPrompt[a.strategy]??'說明你的判斷、理由或證據。'}):'')+'<button class="button primary">送出回覆</button><p class="error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">'+(s.archived?'此場次已封存。':'本輪已停止收件。')+'</p>')+
+    (s.open?'<form class="student-form panel">'+fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'})+interaction(a)+(requireReason?fields('reason','說明原因','',{area:true,required:true,rows:3,placeholder:reasonPrompt[a.strategy]??'說明你的判斷、理由或證據。'}):'')+'<button type="submit" class="button primary student-submit">送出回覆</button><p class="error submission-error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">'+(s.archived?'此場次已封存。':'本輪已停止收件。')+'</p>')+
     '<div id="peer-responses"></div>';
   const peerRoot=main.querySelector('#peer-responses');
   const peerRefresh=showPeers(peerRoot,s,version);
@@ -801,7 +904,7 @@ async function join(token,version) {
     const who=values.get('participant').trim(), reason=String(values.get('reason')??'').trim();
     const answers=Object.fromEntries(prompts(a).map(([key])=>[key,String(values.get(key)??'').trim()]));
     const r={id:s.id+':'+s.round+':'+who,session:s.id,participant:who,round:s.round,answers,reason,created:new Date().toISOString()};
-    const error=form.querySelector('.error'), output=form.querySelector('.submission'), submit=form.querySelector('button[type="submit"],button.primary');
+    const error=form.querySelector('.submission-error'), output=form.querySelector('.submission'), submit=form.querySelector('.student-submit');
     error.textContent=''; output.textContent='';
     if(!who||!validResponse(r,s)) { error.textContent=a.strategy==='grouping'?'請放好所有詞卡，並為每類填寫共同特徵與名稱。':requireReason?'請完成作答並填寫原因，再送出。':'請完成作答再送出。'; return; }
     submit.disabled=true;

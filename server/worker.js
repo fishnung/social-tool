@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping } from '../strategies.js';
+import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting } from '../strategies.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -14,6 +14,14 @@ function validActivity(a) {
     relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]},attainment:{words:[4,16]},grouping:{words:[3,16]}
   };
   if(a.strategy==='venn'&&a.fields?.setA===a.fields?.setB) return false;
+  if(a.strategy==='frayer'&&a.fields) {
+    if(a.fields.mode!==undefined&&!['classic','scaffold'].includes(a.fields.mode)) return false;
+    if(isFrayerScaffold(a)) {
+      if(!text(a.fields.words,2500)) return false;
+      const cards=lines(a.fields.words);
+      if(cards.length<4||cards.length>16||new Set(cards).size!==cards.length) return false;
+    }
+  }
   return strategies[a.strategy].fields.every(([name])=>{
     const value=a.fields?.[name], range=limits[a.strategy]?.[name];
     if(!text(value,range?2500:140)) return false;
@@ -41,6 +49,7 @@ function validAnswers(a, answers) {
     return /^(All｜A 的所有特徵都在 B|Some｜A 與 B 有共同特徵，也有 A 獨有的特徵|None｜A 與 B 沒有共同特徵)$/.test(answers.relation)
       && keys.slice(1).every(([key])=>zones.includes(answers[key]));
   }
+  if(isFrayerScaffold(a)) return validFrayerSorting(f,answers);
   if(a.strategy==='attainment') {
     const zones=Object.values(attainmentRegions);
     return lines(f.words).every((_,i)=>zones.includes(answers['word'+i]));

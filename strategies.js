@@ -55,6 +55,23 @@ export function vennRegions(fields) {
 
 export const attainmentRegions={example:'例子',nonexample:'非例子'};
 
+export const frayerScaffoldExample = {
+  title:'認識班級規範',
+  question:'先把規定分成班級規範的例子與非例子，再找出例子的共同特徵，寫出你對班級規範的定義。',
+  concept:'班級規範',
+  words:'班級討論時輪流發言\n全校朝會時依指定路線入場\n班上借用共用文具後放回原處\n放學時全校依指定校門離校\n每天整理自己的抽屜\n所有訪客進校前先到警衛室登記'
+};
+
+export function isFrayerScaffold(activity) {
+  return activity.strategy==='frayer' && activity.fields.mode==='scaffold';
+}
+
+export function validFrayerSorting(fields, answers) {
+  const regions=Object.values(attainmentRegions);
+  const placed=lines(fields.words).map((_,i)=>answers['word'+i]);
+  return placed.every(region=>regions.includes(region)) && regions.every(region=>placed.includes(region));
+}
+
 export const frayerFields=[
   ['definition','定義','用自己的話說明這個概念。'],
   ['features','特徵','寫出辨認這個概念的關鍵條件。'],
@@ -72,7 +89,10 @@ export function prompts(activity) {
     case 'perspectives': return lines(f.roles).flatMap((role,i)=>lines(f.columns).map((column,j)=>[`cell${i}-${j}`,`${role}／${column}`]));
     case 'attainment': return [...lines(f.words).map((label,i)=>[`word${i}`,label]),['features','共同特徵'],['conceptName','推想的概念名稱']];
     case 'grouping': return [['grouping','分類—描述—命名']];
-    case 'frayer': return frayerFields.map(([key,label])=>[key,label]);
+    case 'frayer':
+      return isFrayerScaffold(activity)?
+        [...lines(f.words).map((label,i)=>[`word${i}`,label]),['features','特徵'],['definition','定義']]:
+        frayerFields.map(([key,label])=>[key,label]);
     case 'evidence': return lines(f.statements).flatMap((label,i)=>[[`category${i}`,`${label}／判斷`],[`check${i}`,`${label}／查證方式`]]);
     default: return [['choice','選擇']];
   }

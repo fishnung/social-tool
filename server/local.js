@@ -41,6 +41,7 @@ const DB={
 
 const frontend=new Map([
   ['/', ['index.html','text/html']],['/index.html',['index.html','text/html']],
+  ['/exploration.webp',['exploration.webp','image/webp']],
   ['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']],
   ['/strategies.js',['strategies.js','text/javascript']],['/transport.js',['transport.js','text/javascript']]
 ]);
@@ -74,7 +75,7 @@ createServer(async (incoming,outgoing)=>{
       return outgoing.end();
     }
     const [name,type]=asset;
-    outgoing.writeHead(200,{'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store'});
+    outgoing.writeHead(200,{'Content-Type':type.startsWith('text/')?type+'; charset=utf-8':type,'Cache-Control':'no-store'});
     return outgoing.end(readFileSync(new URL('../'+name,import.meta.url)));
   } catch {
     if(!outgoing.headersSent) outgoing.writeHead(500,{'Content-Type':'application/json'});
