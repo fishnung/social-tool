@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting } from '../strategies.js';
+import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting, validRelationFields } from '../strategies.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -11,8 +11,9 @@ function validActivity(a) {
     (a.requireReason!==undefined && typeof a.requireReason!=='boolean') || !text(a.title,140) || !text(a.question,2500) || !optionalText(a.materials,2500) || !optionalText(a.unit,140)) return false;
   const limits={
     corners:{options:[4,4]},quadrant:{cards:[4,4]},perspectives:{roles:[2,5],columns:[2,4]},
-    relations:{words:[4,16],nodes:[4,4]},venn:{words:[1,16]},attainment:{words:[4,16]},grouping:{words:[3,16]}
+    venn:{words:[1,16]},attainment:{words:[4,16]},grouping:{words:[3,16]}
   };
+  if(a.strategy==='relations') return text(a.fields?.words,2500)&&text(a.fields?.nodes,2500)&&validRelationFields(a.fields);
   if(a.strategy==='venn'&&a.fields?.setA===a.fields?.setB) return false;
   if(a.strategy==='frayer'&&a.fields) {
     if(a.fields.mode!==undefined&&!['classic','scaffold'].includes(a.fields.mode)) return false;
@@ -42,7 +43,7 @@ function validAnswers(a, answers) {
   if(a.strategy==='relations') {
     const placements=keys.map(([key])=>answers[key]);
     const words=lines(f.words);
-    return new Set(placements).size===4 && placements.every(word=>words.includes(word));
+    return new Set(placements).size===keys.length && placements.every(word=>words.includes(word));
   }
   if(a.strategy==='venn') {
     const zones=Object.values(vennRegions(f));

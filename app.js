@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting } from './strategies.js?v=8';
+import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields } from './strategies.js?v=10';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
 
 const main = document.querySelector('#main');
@@ -207,7 +207,7 @@ function activities() {
 function validateActivity(a) {
   if(!a || !Object.hasOwn(strategies,a.strategy) || !a.fields) return '活動格式有誤。';
   const type=a.strategy, s=strategies[type];
-  const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],relations:[['words',4,16],['nodes',4,4]],venn:[['words',1,16]],attainment:[['words',4,16]],grouping:[['words',3,16]]};
+  const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],venn:[['words',1,16]],attainment:[['words',4,16]],grouping:[['words',3,16]]};
   const textFields=[a.title,a.unit,a.question,a.materials,...s.fields.map(([name])=>a.fields[name])];
   if(textFields.some(value=>typeof value!=='string')) return '活動欄位格式有誤。';
   if(!a.title.trim()||!a.question.trim()) return s.statement?'請填寫活動名稱與核心陳述。':'請填寫活動名稱與核心問題。';
@@ -215,6 +215,13 @@ function validateActivity(a) {
     const size=lines(a.fields[key]).length;
     if(size<min||size>max) return '「'+s.fields.find(([name])=>name===key)[1]+'」需要 '+(min===max?min:min+'–'+max)+' 行。';
     if(key==='words' && new Set(lines(a.fields[key])).size!==size) return '請移除詞庫中重複的詞。';
+  }
+  if(type==='relations'&&!validRelationFields(a.fields)) {
+    const counts=relationCounts(a.fields);
+    if(!counts) return '請確認原因與影響的空格數。';
+    const total=counts.cause+counts.event+counts.effect;
+    if(lines(a.fields.nodes).length!==total) return '請為每個空格填寫提示。';
+    return '詞庫需要 '+total+'–'+relationWordLimit+' 張不重複的詞卡。';
   }
   if(type==='frayer') {
     if(a.fields.mode!==undefined&&!['classic','scaffold'].includes(a.fields.mode)) return '請選擇弗萊爾模型的作答模式。';
@@ -229,10 +236,57 @@ function validateActivity(a) {
   return '';
 }
 
+const relationLabels={cause:'原因',event:'事件或變化',effect:'影響'};
+
+function relationSettings(fields) {
+  const counts=relationCounts(fields??{})??relationCounts({});
+  const select=(role,label)=>'<label class="field"><span>'+label+'</span><select name="'+role+'Count">'+
+    Array.from({length:relationBranchLimit},(_,i)=>'<option value="'+(i+1)+'" '+(counts[role]===i+1?'selected':'')+'>'+(i+1)+'</option>').join('')+'</select></label>';
+  return '<fieldset class="mode-options"><legend>因果圖空格設定</legend><div class="relation-counts">'+
+    select('cause','原因空格數')+select('effect','影響空格數')+'</div>'+
+    '<p class="relation-hint" aria-live="polite"></p><div class="relation-label-fields"></div></fieldset>';
+}
+
+function bindRelationSettings(form, previous) {
+  const inputs=form.querySelector('.relation-label-fields');
+  const hint=form.querySelector('.relation-hint');
+  const labels=new Map();
+  const counts=()=>({
+    causeCount:Number(form.elements.causeCount.value),
+    effectCount:Number(form.elements.effectCount.value)
+  });
+  const keyOf=(role,offset)=>role+'Label'+offset;
+  const remember=fields=>relationNodes(fields).forEach(({role,offset,label})=>{
+    if(label) labels.set(keyOf(role,offset),label);
+  });
+  if(previous) remember(previous);
+
+  function render() {
+    const fields=counts();
+    const nodes=relationNodes(fields);
+    const sizes=relationCounts(fields);
+    hint.textContent='包含中間 1 個事件，共 '+nodes.length+' 個空格。詞庫至少需要 '+nodes.length+' 張不重複的詞卡。';
+    inputs.innerHTML=nodes.map(({role,offset})=>{
+      const label=relationLabels[role]+(sizes[role]>1?' '+(offset+1):'');
+      const key=keyOf(role,offset);
+      return '<label class="field"><span>'+label+'提示</span><input data-relation-label="'+key+
+        '" maxlength="140" value="'+esc(labels.get(key)??label)+'" required></label>';
+    }).join('');
+  }
+  inputs.oninput=event=>{
+    if(event.target.dataset.relationLabel) labels.set(event.target.dataset.relationLabel,event.target.value);
+  };
+  form.elements.causeCount.onchange=render;
+  form.elements.effectCount.onchange=render;
+  render();
+  return ()=>({...counts(),nodes:[...inputs.querySelectorAll('input')].map(input=>input.value.trim()).join('\n')});
+}
+
 function edit(type,id) {
   const s = Object.hasOwn(strategies,type) ? strategies[type] : null, old = byId('activities',id);
   if(type==='evidence') return missing('資料判讀已從策略庫移除，已建立的場次仍可從課堂紀錄查看。');
   if(!s || (id && !old)) return missing();
+  const mapSettings=type==='relations'?relationSettings(old?.fields):'';
   const frayerSettings=type==='frayer'?'<fieldset class="mode-options"><legend>作答模式</legend>'+
     '<label><input type="radio" name="frayerMode" value="classic" '+(old?.fields?.mode==='scaffold'?'':'checked')+'> 標準四格</label>'+
     '<label><input type="radio" name="frayerMode" value="scaffold" '+(old?.fields?.mode==='scaffold'?'checked':'')+'> 降階版・先分類</label>'+
@@ -240,10 +294,11 @@ function edit(type,id) {
   main.innerHTML = '<a class="back" href="#'+(old?'activities':'library')+'">'+(old?'我的活動':'策略庫')+'</a>'+heading(old?'編輯活動':'新增活動',s.summary)+'<div class="editor"><form class="panel" id="editor">'+badge(type)+
     fields('title','活動名稱',old?.title,{required:true})+fields('unit','年級或單元',old?.unit,{placeholder:'例如：五年級・土地利用'})+
     fields('question',s.statement?'核心陳述':'核心問題',old?.question,{area:true,required:true,rows:2,placeholder:s.statement?'用最強的肯定或否定陳述，例如「這是最有效的方法」':''})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
-    s.fields.map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
-    frayerSettings+'<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
+    s.fields.filter(([name])=>type!=='relations'||name!=='nodes').map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
+    mapSettings+frayerSettings+'<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
   const form = main.querySelector('#editor');
   const cardSettings=form.querySelector('#frayer-cards');
+  const mapData=mapSettings?bindRelationSettings(form,old?.fields):null;
   if(cardSettings) {
     const syncMode=()=>{
       const enabled=form.elements.frayerMode.value==='scaffold';
@@ -256,6 +311,7 @@ function edit(type,id) {
   function data() {
     const values = Object.fromEntries(Array.from(new FormData(form),([k,v])=>[k,v.trim()]));
     const activityFields=Object.fromEntries(s.fields.map(([name])=>[name,values[name]]));
+    if(mapData) Object.assign(activityFields,mapData());
     if(cardSettings) {
       activityFields.mode=values.frayerMode;
       if(values.frayerMode==='scaffold') activityFields.words=values.words;
@@ -279,7 +335,7 @@ function edit(type,id) {
     const otherExample=scaffold?s.example:frayerScaffoldExample;
     for(const [key,value] of Object.entries(example)) {
       const input=form.elements[key];
-      if(!input.value.trim()||(cardSettings&&input.value===otherExample[key])) input.value=value;
+      if(input&&(!input.value.trim()||(cardSettings&&input.value===otherExample[key]))) input.value=value;
     }
     updatePreview();
   };
@@ -305,10 +361,17 @@ function viewpointTable(fields, cell) {
 }
 
 function causeMap(fields, slot) {
-  const nodes=lines(fields.nodes).map((name,i)=>'<div class="cause-node node'+i+'"><span class="node-label">'+esc(name)+'</span>'+
-    slot(i,name)+'</div>').join('');
-  const arrows=[1,2,3].map(i=>'<span class="connector causal-'+i+'" aria-hidden="true">➜</span>').join('');
-  return '<div class="diagram-scroll"><div class="cause-map" role="group" aria-label="因果關係導圖">'+arrows+nodes+'</div></div>';
+  const nodes=relationNodes(fields);
+  const node=({label,index,role})=>'<div class="relation-node relation-'+role+'"><span class="node-label">'+esc(label)+'</span>'+
+    slot(index,label)+'</div>';
+  const branch=role=>{
+    const selected=nodes.filter(item=>item.role===role);
+    return '<div class="relation-branch relation-branch-'+role+'" role="group" aria-label="'+relationLabels[role]+'" style="--branches:'+selected.length+'"'+
+      (selected.length>1?' data-multiple':'')+'>'+selected.map(node).join('')+'</div>';
+  };
+  const connector='<span class="relation-link" aria-hidden="true"></span>';
+  return '<div class="diagram-scroll"><div class="relation-map" role="group" aria-label="因果關係導圖">'+
+    branch('cause')+connector+nodes.filter(item=>item.role==='event').map(node).join('')+connector+branch('effect')+'</div></div>';
 }
 
 function vennMap(fields, slot) {

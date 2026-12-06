@@ -178,3 +178,71 @@ body {
   .hero-visual { border-radius: 11px 11px 6px 6px; }
   .hero-dock { flex-direction: column; align-items: flex-start; padding: 11px 11px 14px; }
 }
+
+.relation-counts, .relation-label-fields { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 0 12px; }
+.relation-counts .field { margin: 5px 0 10px; }
+.relation-hint { font-size: .91rem; }
+.relation-label-fields .field { margin: 10px 0 1px; }
+.relation-map {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) clamp(11px, 3vw, 28px) minmax(0,1fr) clamp(11px, 3vw, 28px) minmax(0,1fr);
+  align-items: center;
+  min-width: 290px;
+  padding: 9px 1px;
+  --connector-color: #826340;
+  --branch-edge: clamp(7px, 1.8vw, 17px);
+  --branch-gap: 8px;
+}
+.relation-node {
+  display: grid;
+  position: relative;
+  align-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 66px;
+  padding: 7px;
+  border: 1px solid #d2b88f;
+  border-radius: 10px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.relation-cause { background: #e2eeea; border-color: #b4cec4; }
+.relation-event { background: #fae4d8; border-color: #ddb6a3; }
+.relation-effect { background: #f9e8b9; border-color: #dbc58b; }
+.relation-branch { display: grid; position: relative; gap: var(--branch-gap); grid-auto-rows: 1fr; align-content: center; }
+.relation-branch-cause { padding-inline-end: var(--branch-edge); }
+.relation-branch-effect { padding-inline-start: var(--branch-edge); }
+.relation-branch .relation-node::after, .relation-link::before {
+  position: absolute;
+  top: calc(50% - 1px);
+  height: 2px;
+  background: var(--connector-color);
+  content: "";
+}
+.relation-branch .relation-node::after { width: var(--branch-edge); }
+.relation-cause::after { left: 100%; }
+.relation-effect::after { right: 100%; }
+.relation-branch[data-multiple]::before {
+  position: absolute;
+  top: calc((100% + var(--branch-gap)) / var(--branches) / 2 - var(--branch-gap) / 2);
+  bottom: calc((100% + var(--branch-gap)) / var(--branches) / 2 - var(--branch-gap) / 2);
+  width: 2px;
+  background: var(--connector-color);
+  content: "";
+}
+.relation-branch-cause::before { right: 0; }
+.relation-branch-effect::before { left: 0; }
+.relation-link { position: relative; height: 15px; }
+.relation-link::before { width: 100%; }
+.relation-link::after {
+  position: absolute;
+  top: calc(50% - 4px);
+  right: 1px;
+  width: 7px;
+  height: 7px;
+  border-top: 2px solid var(--connector-color);
+  border-right: 2px solid var(--connector-color);
+  transform: rotate(45deg);
+  content: "";
+}
+.relation-map .drop-slot { padding: 5px; }
