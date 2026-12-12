@@ -22,7 +22,7 @@ export const strategies = {
     ],
     example:{
       title:'交流道開通前後的土地利用',
-      question:'閱讀補充資料，先整理交流道開通前後的情況，再根據表格回答分析題。',
+      question:'閱讀補充資料，用表格整理交流道開通前後的情況。',
       rows:'交流道開通前\n交流道開通後',
       columns:'土地用途\n交通條件\n居民生活的變化',
       materials:'假想案例｜開通前：交流道預定地附近以農田與少量住家為主，農產品主要走地方道路運出，平時車流較少。開通後：往來其他城鎮更方便，部分農田改為工廠、住家或商店。居民多了就業與購物機會，也提到尖峰車流增加和道路噪音。',
@@ -127,7 +127,7 @@ export function validRelationFields(fields) {
     words.length<=relationWordLimit && new Set(words).size===words.length;
 }
 
-export const crosscheckLimits={min:2,max:8,cellLength:150};
+export const crosscheckLimits={min:1,max:8,cellLength:150};
 
 export function crosscheckValidSize(fields) {
   const {min,max}=crosscheckLimits;
@@ -135,8 +135,10 @@ export function crosscheckValidSize(fields) {
     const size=fields?.[name+'Count'];
     return Number.isInteger(size)&&size>=min&&size<=max&&
       typeof fields?.[name]==='string'&&lines(fields[name]).length===size;
-  });
+  }) && fields.rowsCount*fields.columnsCount>=2;
 }
+
+export const crosscheckNeedsAnalysis = activity => activity.strategy==='crosscheck'&&activity.requireAnalysis!==false;
 
 export function prompts(activity) {
   const f = activity.fields;
@@ -145,7 +147,7 @@ export function prompts(activity) {
     case 'venn': return [['relation','All–Some–None'],...lines(f.words).map((label,i)=>[`word${i}`,label])];
     case 'crosscheck': return [
       ...lines(f.rows).flatMap((row,i)=>lines(f.columns).map((column,j)=>[`cell${i}-${j}`,`${row}／${column}`])),
-      ['analysis','分析結論']
+      ...(crosscheckNeedsAnalysis(activity)?[['analysis','分析結論']]:[])
     ];
     case 'perspectives': return lines(f.roles).flatMap((role,i)=>lines(f.columns).map((column,j)=>[`cell${i}-${j}`,`${role}／${column}`]));
     case 'attainment': return [...lines(f.words).map((label,i)=>[`word${i}`,label]),['features','共同特徵'],['conceptName','推想的概念名稱']];

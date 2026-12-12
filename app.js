@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields, crosscheckLimits, crosscheckValidSize } from './strategies.js?v=11';
+import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis } from './strategies.js?v=12';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
 
 const main = document.querySelector('#main');
@@ -224,6 +224,7 @@ function validateActivity(a) {
     return '詞庫需要 '+total+'–'+relationWordLimit+' 張不重複的詞卡。';
   }
   if(type==='crosscheck'&&!crosscheckValidSize(a.fields)) {
+    if(a.fields.rowsCount===1&&a.fields.columnsCount===1) return '比對表至少需要兩個作答格。';
     return '請依所選尺寸填寫列標題和欄標題，每行一個。';
   }
   if(type==='frayer') {
@@ -235,7 +236,7 @@ function validateActivity(a) {
     }
   }
   if(type==='venn'&&a.fields.setA===a.fields.setB) return '請為兩個集合填寫不同的名稱。';
-  if(s.fields.some(([name])=>!a.fields[name].trim())) return '請填寫此策略所需的欄位。';
+  if(s.fields.some(([name])=>name!=='analysisPrompt'&&!a.fields[name].trim())) return '請填寫此策略所需的欄位。';
   return '';
 }
 
@@ -296,7 +297,7 @@ function edit(type,id) {
       Array.from({length:crosscheckLimits.max-crosscheckLimits.min+1},(_,i)=>{
         const value=i+crosscheckLimits.min;
         return '<option value="'+value+'" '+(value===(old?.fields?.[key+'Count']??initial)?'selected':'')+'>'+value+'</option>';
-      }).join('')+'</select></label>').join('')+'</div><p>尺寸以學生要填寫的格子計算。</p></fieldset>':'';
+      }).join('')+'</select></label>').join('')+'</div><p>尺寸以學生要填寫的格子計算。做 T 表時可選 1 列 2 欄或 2 列 1 欄。</p></fieldset>':'';
   const frayerSettings=type==='frayer'?'<fieldset class="mode-options"><legend>作答模式</legend>'+
     '<label><input type="radio" name="frayerMode" value="classic" '+(old?.fields?.mode==='scaffold'?'':'checked')+'> 標準四格</label>'+
     '<label><input type="radio" name="frayerMode" value="scaffold" '+(old?.fields?.mode==='scaffold'?'checked':'')+'> 降階版・先分類</label>'+
@@ -304,7 +305,7 @@ function edit(type,id) {
   main.innerHTML = '<a class="back" href="#'+(old?'activities':'library')+'">'+(old?'我的活動':'策略庫')+'</a>'+heading(old?'編輯活動':'新增活動',s.summary)+'<div class="editor"><form class="panel" id="editor">'+badge(type)+
     fields('title','活動名稱',old?.title,{required:true})+fields('unit','年級或單元',old?.unit,{placeholder:'例如：五年級・土地利用'})+
     fields('question',s.statement?'核心陳述':'核心問題',old?.question,{area:true,required:true,rows:2,placeholder:s.statement?'用最強的肯定或否定陳述，例如「這是最有效的方法」':''})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
-    crossSettings+s.fields.filter(([name])=>type!=='relations'||name!=='nodes').map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
+    crossSettings+s.fields.filter(([name])=>type!=='relations'||name!=='nodes').map(([name,label,placeholder])=>fields(name,name==='analysisPrompt'?label+'（選填）':label,old?.fields[name],{required:name!=='analysisPrompt',placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
     mapSettings+frayerSettings+'<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
   const form = main.querySelector('#editor');
   const cardSettings=form.querySelector('#frayer-cards');
@@ -338,7 +339,8 @@ function edit(type,id) {
     if(error) return;
     const draft = main.querySelector('#preview-content');
     draft.className = '';
-    draft.innerHTML = '<h3>'+esc(a.title)+'</h3><p>'+esc(a.question)+'</p>'+interaction(a);
+    const previewActivity=crossSettings?{...a,requireAnalysis:Boolean(a.fields.analysisPrompt)}:a;
+    draft.innerHTML = '<h3>'+esc(a.title)+'</h3><p>'+esc(a.question)+'</p>'+interaction(previewActivity);
     bindInteraction(draft,a);
   }
   main.querySelector('#preview').onclick = updatePreview;
@@ -450,7 +452,7 @@ function answerSummary(activity, answers) {
   if(strategy==='frayer') return frayerMap(fields.concept,(key,label)=>
     '<div class="frayer-cell"><h4>'+label+'</h4><p>'+esc(answers[key])+'</p></div>');
   if(strategy==='crosscheck') return viewpointTable(fields,(i,j)=>esc(answers['cell'+i+'-'+j]))+
-    '<p class="peer-reason"><strong>分析結論</strong> '+esc(answers.analysis)+'</p>';
+    (crosscheckNeedsAnalysis(activity)?'<p class="peer-reason"><strong>分析結論</strong> '+esc(answers.analysis)+'</p>':'');
   if(strategy==='perspectives') return viewpointTable(fields,(i,j)=>esc(answers['cell'+i+'-'+j]));
   if(strategy==='spectrum') {
     const value=Number(answers.choice);
@@ -500,11 +502,14 @@ function interaction(a) {
   if(a.strategy==='spectrum') return '<div class="spectrum"><label for="spectrum">你的立場 <output>50</output></label><input id="spectrum" type="range" name="choice" min="0" max="100" value="50"><div class="endpoints"><span>'+esc(f.left)+'</span><span>'+esc(f.right)+'</span></div></div>';
   if(['crosscheck','perspectives'].includes(a.strategy)) {
     const cross=a.strategy==='crosscheck';
+    const analyze=crosscheckNeedsAnalysis(a);
     const table=viewpointTable(f,(i,j,label)=>'<textarea name="cell'+i+'-'+j+'" aria-label="'+esc(label)+'" maxlength="'+
       (cross?crosscheckLimits.cellLength:500)+'" rows="3" required></textarea>');
-    return cross?'<p class="interaction-help">先依資料填表。如果資料沒有提到，可以填「未提供」。完成後，用表格裡的資料回答分析題。</p>'+table+
+    if(!cross) return table;
+    return '<p class="interaction-help">先依資料填表。如果資料沒有提到，可以填「未提供」。'+
+      (analyze?'完成後，用表格裡的資料回答分析題。':'')+'</p>'+table+(analyze?
       '<section class="cross-analysis"><h3>根據表格做分析</h3><p>'+esc(f.analysisPrompt)+'</p>'+
-      fields('analysis','分析結論','',{area:true,required:true,rows:4,placeholder:'引用表格中的資料，說明你的發現。'})+'</section>':table;
+      fields('analysis','分析結論','',{area:true,required:true,rows:4,placeholder:'引用表格中的資料，說明你的發現。'})+'</section>':'');
   }
   if(a.strategy==='evidence') return '<div class="stack">'+lines(f.statements).map((label,i)=>'<fieldset class="evidence"><legend>'+esc(label)+'</legend><label class="field"><span>判斷</span><select name="category'+i+'" required><option value="">請選擇</option><option>可查證的敘述</option><option>觀點</option><option>資訊不足</option></select></label>'+fields('check'+i,'如何查證？','',{required:true})+'</fieldset>').join('')+'</div>';
   if(a.strategy==='grouping') return '<p class="interaction-help">先建立需要的類別，再拖曳詞卡，或點詞卡後按「放在這裡」。每類都要寫共同特徵和名稱。</p>'+
@@ -773,15 +778,42 @@ function bindGrouping(root, activity) {
 function launch(id) {
   const a=byId('activities',id);
   if(!a || !Object.hasOwn(strategies,a.strategy)) return missing();
-  main.innerHTML='<a class="back" href="#activities">我的活動</a>'+heading('開始上課',a.title)+'<form class="panel narrow">'+fields('className','班級或場次名稱','',{required:true,placeholder:'例如：六年甲班'})+'<label class="field"><span>作答方式</span><select name="mode"><option value="group">小組</option><option value="individual">個人</option></select></label><label class="field"><span>是否要求說明原因</span><select name="requireReason"><option value="yes">需要說明原因（必填）</option><option value="no" '+(strategies[a.strategy].reasonByDefault===false?'selected':'')+'>不需要說明原因</option></select></label><button class="button primary">建立場次</button><p class="error" role="alert"></p></form>';
-  main.querySelector('form').onsubmit=async ev=>{
+  const cross=a.strategy==='crosscheck';
+  const analysisSettings=cross?'<fieldset class="mode-options"><legend>根據表格做分析</legend>'+
+    '<label class="field"><span>本場次的分析方式</span><select name="requireAnalysis" aria-describedby="analysis-mode-help">'+
+    '<option value="yes">顯示分析題，線上必填</option><option value="no">隱藏分析題，改為口頭討論</option></select></label>'+
+    '<p id="analysis-mode-help"></p>'+fields('analysisPrompt','表格分析題',a.fields.analysisPrompt,{area:true,rows:3})+'</fieldset>':'';
+  main.innerHTML='<a class="back" href="#activities">我的活動</a>'+heading('開始上課',a.title)+'<form class="panel narrow">'+fields('className','班級或場次名稱','',{required:true,placeholder:'例如：六年甲班'})+'<label class="field"><span>作答方式</span><select name="mode"><option value="group">小組</option><option value="individual">個人</option></select></label>'+analysisSettings+'<label class="field"><span>是否要求說明原因</span><select name="requireReason"><option value="yes">需要說明原因（必填）</option><option value="no" '+(strategies[a.strategy].reasonByDefault===false?'selected':'')+'>不需要說明原因</option></select></label><button class="button primary">建立場次</button><p class="error" role="alert"></p></form>';
+  const launchForm=main.querySelector('form');
+  if(cross) {
+    const {requireAnalysis,analysisPrompt}=launchForm.elements;
+    if(!analysisPrompt.value.trim()) requireAnalysis.value='no';
+    const syncAnalysis=()=>{
+      analysisPrompt.required=requireAnalysis.value==='yes';
+      launchForm.querySelector('#analysis-mode-help').textContent=analysisPrompt.required?
+        '學生填表後，須線上提交分析結論。':'學生上網填表。你可保留分析題，建立場次後在教師頁查看並帶領口頭討論。';
+    };
+    requireAnalysis.onchange=syncAnalysis;
+    syncAnalysis();
+  }
+  launchForm.onsubmit=async ev=>{
     ev.preventDefault();
     const form=ev.currentTarget, submit=form.querySelector('button');
     submit.disabled=true;
     const values=new FormData(form);
     const className=values.get('className').trim();
     if(!className) { form.querySelector('.error').textContent='請輸入場次名稱。'; submit.disabled=false; return; }
-    const base={id:uid(),teacherKey:uid()+uid(),activity:{...a,requireReason:values.get('requireReason')==='yes'},className,mode:values.get('mode'),created:new Date().toISOString()};
+    const activity={...a,requireReason:values.get('requireReason')==='yes'};
+    if(cross) {
+      activity.requireAnalysis=values.get('requireAnalysis')==='yes';
+      activity.fields={...a.fields,analysisPrompt:values.get('analysisPrompt').trim()};
+      if(activity.requireAnalysis&&!activity.fields.analysisPrompt) {
+        form.querySelector('.error').textContent='請填寫本場次要讓學生回答的分析題。';
+        submit.disabled=false;
+        return;
+      }
+    }
+    const base={id:uid(),teacherKey:uid()+uid(),activity,className,mode:values.get('mode'),created:new Date().toISOString()};
     try {
       const session=api.enabled ? await api.call('/sessions',{...base}) : {...base,online:false,open:true,round:1};
       upsert('sessions',session);
@@ -824,6 +856,7 @@ async function sessionPage(id,version,initialAction) {
   const offlineResponses=()=>read('responses').filter(r=>r.session===id);
   function render() {
     const link=s.online?url(href('join',id)):url(href('join',encode(publicSession(s))));
+    const oralPrompt=s.activity.strategy==='crosscheck'&&!crosscheckNeedsAnalysis(s.activity)&&s.activity.fields.analysisPrompt;
     const historyHref=s.archived?'#history/archived':'#history';
     const linkPanel=s.archived?'<p>此場次已封存。你仍可查看及下載既有回覆。</p>':
       '<h2>學生連結</h2><p>'+esc(s.online?(s.open?'收件中':'已停止收件'):'檔案收件模式。學生送出後可下載回覆檔，由老師匯入。')+'</p>'+
@@ -833,7 +866,8 @@ async function sessionPage(id,version,initialAction) {
       '<label class="button secondary" for="import">匯入回覆檔</label><input id="import" type="file" accept=".json,application/json" multiple hidden>')+
       '<button id="next" class="button secondary">開啟下一輪</button>';
     main.innerHTML='<a class="back" href="'+historyHref+'">課堂紀錄</a>'+heading(s.activity.title,s.className+'・第 '+s.round+' 輪'+(s.archived?'・已封存':''))+
-      '<section class="panel session-panel">'+badge(s.activity.strategy)+linkPanel+'<div class="actions wrap session-actions">'+collection+
+      '<section class="panel session-panel">'+badge(s.activity.strategy)+linkPanel+
+      (oralPrompt?'<p class="materials"><strong>口頭討論題</strong> '+esc(oralPrompt)+'</p>':'')+'<div class="actions wrap session-actions">'+collection+
       '<button id="export" class="button secondary" '+(responses.length?'':'disabled')+'>下載 CSV</button>'+
       '<button id="session-archive" class="button secondary" '+(hasLoaded?'':'disabled')+'>'+(s.archived?'解除封存':'封存場次')+'</button>'+
       '<button id="session-delete" class="button danger" '+(hasLoaded?'':'disabled')+'>刪除場次</button></div><p class="error session-error" role="alert"></p></section>'+
