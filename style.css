@@ -246,3 +246,14 @@ body {
   content: "";
 }
 .relation-map .drop-slot { padding: 5px; }
+
+.cross-analysis {
+  margin-top: 18px;
+  padding: 13px 15px;
+  border: 1px solid #dbc79b;
+  border-radius: 12px;
+  background: #fcf1d5;
+}
+.cross-analysis h3 { margin: 0 0 5px; font-size: 1.05rem; }
+.cross-analysis p { white-space: pre-wrap; }
+.cross-analysis .field { margin-bottom: 0; }

@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields } from './strategies.js?v=10';
+import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields, crosscheckLimits, crosscheckValidSize } from './strategies.js?v=11';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
 
 const main = document.querySelector('#main');
@@ -223,6 +223,9 @@ function validateActivity(a) {
     if(lines(a.fields.nodes).length!==total) return '請為每個空格填寫提示。';
     return '詞庫需要 '+total+'–'+relationWordLimit+' 張不重複的詞卡。';
   }
+  if(type==='crosscheck'&&!crosscheckValidSize(a.fields)) {
+    return '請依所選尺寸填寫列標題和欄標題，每行一個。';
+  }
   if(type==='frayer') {
     if(a.fields.mode!==undefined&&!['classic','scaffold'].includes(a.fields.mode)) return '請選擇弗萊爾模型的作答模式。';
     if(isFrayerScaffold(a)) {
@@ -287,6 +290,13 @@ function edit(type,id) {
   if(type==='evidence') return missing('資料判讀已從策略庫移除，已建立的場次仍可從課堂紀錄查看。');
   if(!s || (id && !old)) return missing();
   const mapSettings=type==='relations'?relationSettings(old?.fields):'';
+  const crossSettings=type==='crosscheck'?'<fieldset class="mode-options"><legend>表格尺寸</legend>'+
+    '<div class="relation-counts">'+[['rows','列數',2],['columns','欄數',3]].map(([key,label,initial])=>
+      '<label class="field"><span>'+label+'</span><select name="'+key+'Count">'+
+      Array.from({length:crosscheckLimits.max-crosscheckLimits.min+1},(_,i)=>{
+        const value=i+crosscheckLimits.min;
+        return '<option value="'+value+'" '+(value===(old?.fields?.[key+'Count']??initial)?'selected':'')+'>'+value+'</option>';
+      }).join('')+'</select></label>').join('')+'</div><p>尺寸以學生要填寫的格子計算。</p></fieldset>':'';
   const frayerSettings=type==='frayer'?'<fieldset class="mode-options"><legend>作答模式</legend>'+
     '<label><input type="radio" name="frayerMode" value="classic" '+(old?.fields?.mode==='scaffold'?'':'checked')+'> 標準四格</label>'+
     '<label><input type="radio" name="frayerMode" value="scaffold" '+(old?.fields?.mode==='scaffold'?'checked':'')+'> 降階版・先分類</label>'+
@@ -294,7 +304,7 @@ function edit(type,id) {
   main.innerHTML = '<a class="back" href="#'+(old?'activities':'library')+'">'+(old?'我的活動':'策略庫')+'</a>'+heading(old?'編輯活動':'新增活動',s.summary)+'<div class="editor"><form class="panel" id="editor">'+badge(type)+
     fields('title','活動名稱',old?.title,{required:true})+fields('unit','年級或單元',old?.unit,{placeholder:'例如：五年級・土地利用'})+
     fields('question',s.statement?'核心陳述':'核心問題',old?.question,{area:true,required:true,rows:2,placeholder:s.statement?'用最強的肯定或否定陳述，例如「這是最有效的方法」':''})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
-    s.fields.filter(([name])=>type!=='relations'||name!=='nodes').map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
+    crossSettings+s.fields.filter(([name])=>type!=='relations'||name!=='nodes').map(([name,label,placeholder])=>fields(name,label,old?.fields[name],{required:true,placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
     mapSettings+frayerSettings+'<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
   const form = main.querySelector('#editor');
   const cardSettings=form.querySelector('#frayer-cards');
@@ -312,6 +322,10 @@ function edit(type,id) {
     const values = Object.fromEntries(Array.from(new FormData(form),([k,v])=>[k,v.trim()]));
     const activityFields=Object.fromEntries(s.fields.map(([name])=>[name,values[name]]));
     if(mapData) Object.assign(activityFields,mapData());
+    if(crossSettings) {
+      activityFields.rowsCount=Number(values.rowsCount);
+      activityFields.columnsCount=Number(values.columnsCount);
+    }
     if(cardSettings) {
       activityFields.mode=values.frayerMode;
       if(values.frayerMode==='scaffold') activityFields.words=values.words;
@@ -333,6 +347,11 @@ function edit(type,id) {
     const scaffold=cardSettings&&form.elements.frayerMode.value==='scaffold';
     const example=scaffold?frayerScaffoldExample:s.example;
     const otherExample=scaffold?s.example:frayerScaffoldExample;
+    if(crossSettings) {
+      for(const key of ['rows','columns']) {
+        if(!form.elements[key].value.trim()) form.elements[key+'Count'].value=String(lines(example[key]).length);
+      }
+    }
     for(const [key,value] of Object.entries(example)) {
       const input=form.elements[key];
       if(input&&(!input.value.trim()||(cardSettings&&input.value===otherExample[key]))) input.value=value;
@@ -352,12 +371,13 @@ function edit(type,id) {
 }
 
 function viewpointTable(fields, cell) {
+  const cross=Object.hasOwn(fields,'rows');
   const columns=lines(fields.columns);
   const head=columns.map(column=>'<th scope="col">'+esc(column)+'</th>').join('');
-  const rows=lines(fields.roles).map((role,i)=>'<tr><th scope="row">'+esc(role)+'</th>'+
+  const rows=lines(cross?fields.rows:fields.roles).map((role,i)=>'<tr><th scope="row">'+esc(role)+'</th>'+
     columns.map((column,j)=>'<td>'+cell(i,j,role+'／'+column)+'</td>').join('')+'</tr>').join('');
-  return '<div class="table-wrap"><table class="view-table"><caption>觀點圖表</caption><thead><tr><th scope="col">角色</th>'+
-    head+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
+  return '<div class="table-wrap" tabindex="0" role="region" aria-label="'+(cross?'交叉比對表':'觀點圖表')+'"><table class="view-table"><caption>'+
+    (cross?'交叉比對表':'觀點圖表')+'</caption><thead><tr><th scope="col">'+(cross?'比較對象':'角色')+'</th>'+head+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
 }
 
 function causeMap(fields, slot) {
@@ -429,6 +449,8 @@ function answerSummary(activity, answers) {
       '<div class="frayer-cell"><h4>'+label+'</h4><p>'+esc(answers[key])+'</p></div>').join('')+'</div></section>';
   if(strategy==='frayer') return frayerMap(fields.concept,(key,label)=>
     '<div class="frayer-cell"><h4>'+label+'</h4><p>'+esc(answers[key])+'</p></div>');
+  if(strategy==='crosscheck') return viewpointTable(fields,(i,j)=>esc(answers['cell'+i+'-'+j]))+
+    '<p class="peer-reason"><strong>分析結論</strong> '+esc(answers.analysis)+'</p>';
   if(strategy==='perspectives') return viewpointTable(fields,(i,j)=>esc(answers['cell'+i+'-'+j]));
   if(strategy==='spectrum') {
     const value=Number(answers.choice);
@@ -476,7 +498,14 @@ function interaction(a) {
     return '<fieldset class="choice-grid"><legend>'+(a.strategy==='corners'?'選擇立場':'選出性質不同的一項')+'</legend>'+lines(f.options??f.cards).map((value,i)=>'<label class="choice"><input type="radio" name="choice" value="'+esc(value)+'" required><span class="letter">'+String.fromCharCode(65+i)+'</span><span>'+esc(value)+'</span></label>').join('')+'</fieldset>';
   }
   if(a.strategy==='spectrum') return '<div class="spectrum"><label for="spectrum">你的立場 <output>50</output></label><input id="spectrum" type="range" name="choice" min="0" max="100" value="50"><div class="endpoints"><span>'+esc(f.left)+'</span><span>'+esc(f.right)+'</span></div></div>';
-  if(a.strategy==='perspectives') return viewpointTable(f,(i,j,label)=>'<textarea name="cell'+i+'-'+j+'" aria-label="'+esc(label)+'" maxlength="500" rows="3" required></textarea>');
+  if(['crosscheck','perspectives'].includes(a.strategy)) {
+    const cross=a.strategy==='crosscheck';
+    const table=viewpointTable(f,(i,j,label)=>'<textarea name="cell'+i+'-'+j+'" aria-label="'+esc(label)+'" maxlength="'+
+      (cross?crosscheckLimits.cellLength:500)+'" rows="3" required></textarea>');
+    return cross?'<p class="interaction-help">先依資料填表。如果資料沒有提到，可以填「未提供」。完成後，用表格裡的資料回答分析題。</p>'+table+
+      '<section class="cross-analysis"><h3>根據表格做分析</h3><p>'+esc(f.analysisPrompt)+'</p>'+
+      fields('analysis','分析結論','',{area:true,required:true,rows:4,placeholder:'引用表格中的資料，說明你的發現。'})+'</section>':table;
+  }
   if(a.strategy==='evidence') return '<div class="stack">'+lines(f.statements).map((label,i)=>'<fieldset class="evidence"><legend>'+esc(label)+'</legend><label class="field"><span>判斷</span><select name="category'+i+'" required><option value="">請選擇</option><option>可查證的敘述</option><option>觀點</option><option>資訊不足</option></select></label>'+fields('check'+i,'如何查證？','',{required:true})+'</fieldset>').join('')+'</div>';
   if(a.strategy==='grouping') return '<p class="interaction-help">先建立需要的類別，再拖曳詞卡，或點詞卡後按「放在這裡」。每類都要寫共同特徵和名稱。</p>'+
     '<div class="word-bank" aria-label="待分類的詞卡"></div><div class="open-group-grid"></div>'+

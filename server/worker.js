@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting, validRelationFields } from '../strategies.js';
+import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting, validRelationFields, crosscheckLimits, crosscheckValidSize } from '../strategies.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -13,6 +13,7 @@ function validActivity(a) {
     corners:{options:[4,4]},quadrant:{cards:[4,4]},perspectives:{roles:[2,5],columns:[2,4]},
     venn:{words:[1,16]},attainment:{words:[4,16]},grouping:{words:[3,16]}
   };
+  if(a.strategy==='crosscheck') return crosscheckValidSize(a.fields)&&strategies.crosscheck.fields.every(([name])=>text(a.fields[name],2500));
   if(a.strategy==='relations') return text(a.fields?.words,2500)&&text(a.fields?.nodes,2500)&&validRelationFields(a.fields);
   if(a.strategy==='venn'&&a.fields?.setA===a.fields?.setB) return false;
   if(a.strategy==='frayer'&&a.fields) {
@@ -45,6 +46,7 @@ function validAnswers(a, answers) {
     const words=lines(f.words);
     return new Set(placements).size===keys.length && placements.every(word=>words.includes(word));
   }
+  if(a.strategy==='crosscheck') return keys.every(([key])=>key==='analysis'||answers[key].length<=crosscheckLimits.cellLength);
   if(a.strategy==='venn') {
     const zones=Object.values(vennRegions(f));
     return /^(All｜A 的所有特徵都在 B|Some｜A 與 B 有共同特徵，也有 A 獨有的特徵|None｜A 與 B 沒有共同特徵)$/.test(answers.relation)
