@@ -1,12 +1,11 @@
 import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis } from './strategies.js?v=12';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
+import { read, save, teacherSyncKey, connectTeacher, syncTeacher } from './teacher-sync.js?v=1';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#nav');
 const notice = document.querySelector('#notice');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const read = key => { try { return JSON.parse(localStorage.getItem('social-tool:' + key)) ?? []; } catch { return []; } };
-const save = (key, value) => localStorage.setItem('social-tool:' + key, JSON.stringify(value));
 const upsert = (key, item) => save(key, [item, ...read(key).filter(old => old.id !== item.id)]);
 const badge = type => { const s = strategies[type] ?? legacyEvidence; return '<span class="strategy-badge '+s.color+'"><span aria-hidden="true">'+s.icon+'</span> '+s.title+'</span>'; };
 const fields = (name, label, value = '', options = {}) => '<label class="field"><span>'+esc(label)+'</span>'+(options.area ? '<textarea' : '<input')+' name="'+name+'" placeholder="'+esc(options.placeholder ?? '')+'" maxlength="'+(options.area ? 2500 : 140)+'" '+(options.required ? 'required ' : '')+(options.area ? 'rows="'+(options.rows ?? 4)+'">'+esc(value)+'</textarea>' : 'value="'+esc(value)+'">')+'</label>';
@@ -26,7 +25,58 @@ function toast(message) {
 
 function links(active, student) {
   nav.innerHTML = student ? '<span class="mode-label">學生作答</span>' :
-    [['library','策略庫'],['activities','我的活動'],['history','課堂紀錄']].map(([key,label])=>'<a href="#'+key+'" '+(key===active?'aria-current="page"':'')+'>'+label+'</a>').join('');
+    [['library','策略庫'],['activities','我的活動'],['history','課堂紀錄'],...(api.enabled?[['sync','教師同步']]:[])].map(([key,label])=>'<a href="#'+key+'" '+(key===active?'aria-current="page"':'')+'>'+label+'</a>').join('');
+}
+
+function teacherSyncPage() {
+  const key=teacherSyncKey();
+  main.innerHTML=heading('教師同步','讓電腦和平板共用備課活動與線上課堂紀錄。')+
+    '<section class="panel narrow">'+(key?
+      '<h2>此裝置已連結</h2><p>在另一台裝置開啟「教師同步」，貼上相同的教師同步碼即可連結。同步碼可存取你的活動和線上課堂紀錄，請自行保管。</p>'+
+      '<div class="actions wrap"><button class="button primary" id="copy-sync">複製教師同步碼</button><button class="button secondary" id="run-sync">立即同步</button></div>'+
+      '<label class="field" id="sync-code-fallback" hidden><span>教師同步碼</span><input readonly></label>':
+      '<h2>連結裝置</h2><p>第一次使用時，在有備課活動的電腦上開啟同步。平板使用同一組同步碼，就能接著開課。</p>'+
+      '<button class="button primary" id="create-sync">開啟同步</button><form class="sync-connect">'+
+      '<label class="field"><span>已有教師同步碼</span><input name="syncCode" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required></label>'+
+      '<button class="button secondary">連結這台裝置</button></form>')+
+    '<p role="status" class="sync-status"></p></section>';
+  const status=main.querySelector('.sync-status');
+  async function run(task,message) {
+    const controls=[...main.querySelectorAll('button,input')];
+    controls.forEach(control=>{control.disabled=true;});
+    status.textContent='同步中…';
+    try {
+      await task();
+      if(!status.isConnected) return;
+      if(!key) teacherSyncPage();
+      main.querySelector('.sync-status').textContent=message;
+    } catch(error) {
+      if(!status.isConnected) return;
+      if(!key&&teacherSyncKey()) teacherSyncPage();
+      main.querySelector('.sync-status').textContent=error.message;
+    } finally { controls.forEach(control=>{control.disabled=false;}); }
+  }
+  if(key) {
+    main.querySelector('#run-sync').onclick=()=>run(syncTeacher,'活動與線上課堂紀錄已同步。');
+    main.querySelector('#copy-sync').onclick=async()=>{
+      try { await navigator.clipboard.writeText(key); status.textContent='已複製教師同步碼。'; }
+      catch {
+        const fallback=main.querySelector('#sync-code-fallback');
+        fallback.hidden=false;
+        const input=fallback.querySelector('input');
+        input.value=key;
+        input.select();
+        status.textContent='已選取同步碼，可以手動複製。';
+      }
+    };
+  } else {
+    main.querySelector('#create-sync').onclick=()=>run(()=>connectTeacher('',true),'已開啟同步。請複製同步碼連結平板。');
+    main.querySelector('form').onsubmit=event=>{
+      event.preventDefault();
+      const code=String(new FormData(event.currentTarget).get('syncCode')??'');
+      run(()=>connectTeacher(code,false),'已連結裝置。可從「我的活動」繼續備課或開課。');
+    };
+  }
 }
 
 function library() {
@@ -118,7 +168,7 @@ function activities() {
     if(!items.length) return;
     pending=items;
     dialog.returnValue='cancel';
-    dialog.querySelector('#delete-description').textContent='將從這個瀏覽器刪除 '+items.length+' 份活動。已開過的場次與回覆仍可在「課堂紀錄」查看和下載。';
+    dialog.querySelector('#delete-description').textContent='將刪除 '+items.length+' 份活動'+(teacherSyncKey()?'，並同步至已連結的裝置':'')+'。已開過的場次與回覆仍可在「課堂紀錄」查看和下載。';
     dialog.querySelector('#delete-names').innerHTML=items.map(a=>'<li>'+esc(a.title)+'</li>').join('');
     dialog.showModal();
   }
@@ -848,11 +898,50 @@ function publicSession(s) {
   return {id:s.id,activity:s.activity,mode:s.mode,round:s.round,online:s.online,open:s.open};
 }
 
+const participantOrder=new Intl.Collator('zh-Hant',{numeric:true});
+
+function spectrumResults(activity, responses) {
+  const sorted=responses.toSorted((a,b)=>Number(a.answers.choice)-Number(b.answers.choice)||participantOrder.compare(a.participant,b.participant));
+  const lanes=[];
+  const points=sorted.map((response,index)=>{
+    const score=Math.min(100,Math.max(0,Number(response.answers.choice)||0));
+    let lane=lanes.findIndex(previous=>score-previous>=16);
+    if(lane<0) lane=lanes.length;
+    lanes[lane]=score;
+    return '<button type="button" class="result-point" data-result="'+index+'" style="--position:'+score+'%;--lane:'+lane+'" aria-label="'+esc(response.participant)+'，'+score+' 分，查看理由"><span>'+esc(response.participant)+'</span></button>';
+  }).join('');
+  return '<div class="result-scroll" tabindex="0" role="region" aria-label="全班表態光譜">'+
+    '<div class="class-spectrum" style="--lanes:'+lanes.length+'"><div class="class-spectrum-track">'+points+
+    [0,25,50,75,100].map(score=>'<span class="result-tick" style="--position:'+score+'%">'+score+'</span>').join('')+
+    '</div><div class="endpoints"><span>'+esc(activity.fields.left)+'</span><span>'+esc(activity.fields.right)+'</span></div></div></div>'+
+    '<h3>依分數排列的理由</h3><ol class="ordered-reasons">'+sorted.map((r,i)=>'<li id="result-reason-'+i+'" tabindex="-1"><strong>'+esc(r.participant)+'</strong><span class="result-score">'+esc(r.answers.choice)+' 分</span><p>'+esc(r.reason||'未提供理由')+'</p></li>').join('')+'</ol>';
+}
+
+function comparisonResults(session, responses) {
+  const activity=session.activity;
+  const participant=session.mode==='individual'?'座號':'組別';
+  const showReason=responses.some(response=>response.reason);
+  const sorted=responses.toSorted((a,b)=>participantOrder.compare(a.participant,b.participant));
+  const grouping=activity.strategy==='grouping';
+  const labels=prompts(activity);
+  const headings=grouping?['類別名稱','共同特徵','詞卡']:labels.map(([,label])=>label);
+  const cells=values=>values.map(value=>'<td>'+esc(value)+'</td>').join('');
+  const who=response=>'<th scope="row">'+esc(response.participant)+'</th>';
+  const rows=grouping?sorted.map(response=>{
+    const groups=groupAnswer(activity,response.answers.grouping);
+    if(!groups.length) return '<tr>'+who(response)+'<td colspan="'+(showReason?4:3)+'">無可顯示的分類</td></tr>';
+    return groups.map((group,index)=>'<tr>'+who(response)+cells([group.name,group.description,group.cards.join('、'),...(showReason?[index===0?response.reason:'']:[])])+'</tr>').join('');
+  }):sorted.map(response=>'<tr>'+who(response)+cells([...labels.map(([key])=>reportValue(activity,key,response.answers[key])),...(showReason?[response.reason]:[])])+'</tr>');
+  return '<div class="result-scroll" tabindex="0" role="region" aria-label="全班回覆比較表"><table class="class-results"><caption class="visually-hidden">全班回覆比較表</caption><thead><tr>'+
+    [participant,...headings,...(showReason?['討論理由']:[])].map(label=>'<th scope="col">'+esc(label)+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table></div>';
+}
+
 async function sessionPage(id,version,initialAction) {
   let s=byId('sessions',id);
   if(!s) return missing('找不到這個課堂場次。');
   let responses=[];
   let hasLoaded=false;
+  let selectedRound;
   const offlineResponses=()=>read('responses').filter(r=>r.session===id);
   function render() {
     const link=s.online?url(href('join',id)):url(href('join',encode(publicSession(s))));
@@ -865,14 +954,19 @@ async function sessionPage(id,version,initialAction) {
       '<button id="refresh" class="button secondary">更新回覆</button><button id="toggle" class="button secondary">'+(s.open?'停止收件':'重新開放')+'</button><button id="visibility" class="button secondary">'+(s.visible?'暫停公開同儕回覆':'公開同儕回覆')+'</button>':
       '<label class="button secondary" for="import">匯入回覆檔</label><input id="import" type="file" accept=".json,application/json" multiple hidden>')+
       '<button id="next" class="button secondary">開啟下一輪</button>';
+    const rounds=[...new Set([s.round,...responses.map(r=>r.round)])].sort((a,b)=>b-a);
+    const round=selectedRound??s.round;
+    const roundResponses=responses.filter(r=>r.round===round);
+    const roundPicker=rounds.length>1?'<label class="result-round">查看回合 <select id="result-round">'+rounds.map(value=>
+      '<option value="'+value+'" '+(value===round?'selected':'')+'>第 '+value+' 輪</option>').join('')+'</select></label>':'';
     main.innerHTML='<a class="back" href="'+historyHref+'">課堂紀錄</a>'+heading(s.activity.title,s.className+'・第 '+s.round+' 輪'+(s.archived?'・已封存':''))+
       '<section class="panel session-panel">'+badge(s.activity.strategy)+linkPanel+
       (oralPrompt?'<p class="materials"><strong>口頭討論題</strong> '+esc(oralPrompt)+'</p>':'')+'<div class="actions wrap session-actions">'+collection+
       '<button id="export" class="button secondary" '+(responses.length?'':'disabled')+'>下載 CSV</button>'+
       '<button id="session-archive" class="button secondary" '+(hasLoaded?'':'disabled')+'>'+(s.archived?'解除封存':'封存場次')+'</button>'+
       '<button id="session-delete" class="button danger" '+(hasLoaded?'':'disabled')+'>刪除場次</button></div><p class="error session-error" role="alert"></p></section>'+
-      '<section class="results"><h2>討論結果 <span>'+responses.length+' 筆</span></h2>'+
-      (responses.length?'<div class="stack">'+responses.map(r=>'<article class="list-card result"><div><h3>'+esc(r.participant)+' <span>第 '+r.round+' 輪</span></h3><dl>'+prompts(s.activity).map(([key,label])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(reportValue(s.activity,key,r.answers[key]))+'</dd></div>').join('')+'</dl><p>'+esc(r.reason)+'</p></div></article>').join('')+'</div>':'<div class="empty">目前沒有回覆。</div>')+'</section>'+
+      '<section class="results"><div class="result-heading"><h2>全班討論結果 <span>'+roundResponses.length+' 筆</span></h2>'+roundPicker+'</div>'+
+      (roundResponses.length?(s.activity.strategy==='spectrum'?spectrumResults(s.activity,roundResponses):comparisonResults(s,roundResponses)):'<div class="empty">這一輪目前沒有回覆。</div>')+'</section>'+
       '<dialog class="panel activity-dialog" aria-labelledby="session-dialog-title" aria-describedby="session-dialog-description">'+
       '<form id="session-decision"><h2 id="session-dialog-title"></h2><p id="session-dialog-description"></p><p class="error" role="alert"></p>'+
       '<div class="actions wrap"><button type="button" class="button secondary" id="session-cancel" autofocus>取消</button>'+
@@ -885,6 +979,16 @@ async function sessionPage(id,version,initialAction) {
     const title=main.querySelector('#session-dialog-title');
     const description=main.querySelector('#session-dialog-description');
     const downloadResults=()=>download('探究討論-'+s.className+'.csv',csv(responseRows(s,responses)),'text/csv;charset=utf-8');
+    const picker=main.querySelector('#result-round');
+    if(picker) picker.onchange=()=>{
+      selectedRound=Number(picker.value);
+      render();
+      main.querySelector('#result-round').focus({preventScroll:true});
+    };
+    main.querySelector('.results').onclick=event=>{
+      const point=event.target.closest('[data-result]');
+      if(point) main.querySelector('#result-reason-'+point.dataset.result)?.focus();
+    };
     let action;
 
     function ask(nextAction) {
@@ -969,6 +1073,7 @@ async function sessionPage(id,version,initialAction) {
     try {
       if(s.online) s=await api.call('/sessions/'+id,patch,s.teacherKey,'PATCH');
       else s={...s,...patch};
+      if(patch.round) selectedRound=undefined;
       upsert('sessions',s);
       await refresh();
     } catch(err) { if(version===routeVersion) main.querySelector('.session-error').textContent=err.message; }
@@ -1054,7 +1159,7 @@ function missing(message='找不到這份活動或場次。') {
   main.innerHTML='<div class="empty">'+esc(message)+' <a href="#library">回到策略庫</a></div>';
 }
 
-function route() {
+async function route() {
   const version=++routeVersion;
   clearTimeout(peerTimer);
   let parts;
@@ -1063,15 +1168,29 @@ function route() {
   const [page,arg,id]=parts;
   links(page==='edit'||page==='launch'?'activities':page==='session'?'history':page||'library',page==='join');
   main.innerHTML='<p class="empty" role="status">載入中…</p>';
+  if(teacherSyncKey()&&(['activities','history'].includes(page)||(page==='session'&&!byId('sessions',arg)))) {
+    try { await syncTeacher(); } catch { if(version===routeVersion) toast('暫時無法同步，正在顯示這台裝置的資料。'); }
+    if(version!==routeVersion) return;
+  }
   if(page==='activities') activities();
   else if(page==='edit') edit(arg,id);
   else if(page==='launch') launch(arg);
   else if(page==='history') historyPage(arg==='archived');
   else if(page==='session') sessionPage(arg,version,id);
   else if(page==='join') join(arg,version);
+  else if(page==='sync'&&api.enabled) teacherSyncPage();
   else library();
   window.scrollTo({top:0});
 }
 
 window.addEventListener('hashchange',route);
+function syncOnReturn() {
+  if(!teacherSyncKey()||location.hash.startsWith('#join/')) return;
+  if(/^#(?:activities|history)(?:\/|$)/.test(location.hash)&&!main.querySelector('dialog[open], input:focus')) route();
+  else syncTeacher().catch(()=>{});
+}
+window.addEventListener('online',syncOnReturn);
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible') syncOnReturn();
+});
 route();

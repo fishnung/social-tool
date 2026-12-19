@@ -16,6 +16,9 @@ if(!database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name
 if(!database.prepare("SELECT name FROM pragma_table_info('sessions') WHERE name='archived'").get()) {
   database.exec(readFileSync(new URL('../migrations/0002_archive_sessions.sql',import.meta.url),'utf8'));
 }
+if(!database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='teacher_spaces'").get()) {
+  database.exec(readFileSync(new URL('../migrations/0003_teacher_sync.sql',import.meta.url),'utf8'));
+}
 
 const DB={
   async batch(statements) {
@@ -43,7 +46,8 @@ const frontend=new Map([
   ['/', ['index.html','text/html']],['/index.html',['index.html','text/html']],
   ['/exploration.webp',['exploration.webp','image/webp']],
   ['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']],
-  ['/strategies.js',['strategies.js','text/javascript']],['/transport.js',['transport.js','text/javascript']]
+  ['/strategies.js',['strategies.js','text/javascript']],['/transport.js',['transport.js','text/javascript']],
+  ['/teacher-sync.js',['teacher-sync.js','text/javascript']]
 ]);
 
 createServer(async (incoming,outgoing)=>{
@@ -52,9 +56,10 @@ createServer(async (incoming,outgoing)=>{
     if(address.pathname.startsWith('/api/')) {
       const chunks=[];
       let size=0;
+      const limit=address.pathname==='/api/teacher-space/items'?360000:120000;
       for await(const chunk of incoming) {
         size+=chunk.length;
-        if(size>120000) {
+        if(size>limit) {
           outgoing.writeHead(413,{'Content-Type':'application/json'});
           return outgoing.end(JSON.stringify({error:'回覆內容過長。'}));
         }

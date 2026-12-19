@@ -75,6 +75,48 @@ function answerData(row) {
   return {participant:row.participant,round:row.round,answers:JSON.parse(row.answer_json),reason:row.reason,created:row.created};
 }
 
+async function teacherSpace(request, db, itemsRoute, json, body) {
+  const key=request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if(!key) return json({error:'請輸入有效的教師同步碼。'},403);
+  const keyHash=await hash(key);
+  if(request.method==='POST'&&!itemsRoute) {
+    await db.prepare('INSERT OR IGNORE INTO teacher_spaces (key_hash) VALUES (?)').bind(keyHash).run();
+    return json({ok:true},201);
+  }
+  const space=await db.prepare('SELECT 1 FROM teacher_spaces WHERE key_hash=?').bind(keyHash).first();
+  if(!space) return json({error:'找不到這組教師同步碼。'},404);
+  if(request.method==='GET'&&!itemsRoute) {
+    const {results:activities}=await db.prepare(`SELECT payload FROM teacher_space_items
+      WHERE key_hash=? AND kind='activities' AND payload IS NOT NULL ORDER BY updated DESC, rowid DESC`).bind(keyHash).all();
+    const {results:sessions}=await db.prepare(`SELECT s.*, i.payload AS session_key FROM teacher_space_items i
+      JOIN sessions s ON s.id=i.item_id WHERE i.key_hash=? AND i.kind='sessions' AND i.payload IS NOT NULL
+      ORDER BY s.created DESC`).bind(keyHash).all();
+    return json({activities:activities.map(row=>JSON.parse(row.payload)),sessions:sessions.map(row=>sessionData(row,row.session_key))});
+  }
+  if(request.method==='PATCH'&&itemsRoute) {
+    const operations=await body(115000);
+    if(!Array.isArray(operations)||!operations.length||operations.length>20||operations.some(op=>
+      !op||typeof op.id!=='string'||!tokenPattern.test(op.id)||!['activities','sessions'].includes(op.kind)||
+      typeof op.seed!=='boolean'||(op.payload!==null&&(op.kind==='activities'?
+        op.payload?.id!==op.id||!Object.hasOwn(strategies,op.payload?.strategy)||JSON.stringify(op.payload).length>24000:
+        typeof op.payload!=='string'||!keyPattern.test(op.payload))))) return json({error:'同步資料格式有誤。'},400);
+    const statements=[];
+    for(const op of operations) {
+      if(op.kind==='sessions'&&op.payload!==null) {
+        const session=await db.prepare('SELECT teacher_hash FROM sessions WHERE id=?').bind(op.id).first();
+        if(!session||session.teacher_hash!==await hash(op.payload)) continue;
+      }
+      const payload=op.payload===null||op.kind==='sessions'?op.payload:JSON.stringify(op.payload);
+      const conflict=op.seed?'DO NOTHING':'DO UPDATE SET payload=excluded.payload, updated=excluded.updated';
+      statements.push(db.prepare(`INSERT INTO teacher_space_items (key_hash,kind,item_id,payload,updated) VALUES (?,?,?,?,?)
+        ON CONFLICT (key_hash,kind,item_id) ${conflict}`).bind(keyHash,op.kind,op.id,payload,new Date().toISOString()));
+    }
+    if(statements.length) await db.batch(statements);
+    return json({ok:true});
+  }
+  return json({error:'無法執行這個同步動作。'},405);
+}
+
 export default {
   async fetch(request, env) {
     const origin=request.headers.get('Origin');
@@ -86,14 +128,17 @@ export default {
     if(request.method==='OPTIONS') {
       return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Methods':'GET, POST, PATCH, DELETE, OPTIONS'}});
     }
-    const route=new URL(request.url).pathname.match(/^(?:\/api)?\/sessions(?:\/([a-f0-9]{32})(\/responses)?)?$/);
+    const path=new URL(request.url).pathname;
+    const space=path.match(/^(?:\/api)?\/teacher-space(\/items)?$/);
+    if(space) return teacherSpace(request,env.DB,Boolean(space[1]),json,body);
+    const route=path.match(/^(?:\/api)?\/sessions(?:\/([a-f0-9]{32})(\/responses)?)?$/);
     if(!route) return json({error:'找不到服務。'},404);
     const [,id,responsesPath]=route;
     const method=request.method;
     const db=env.DB;
-    async function body() {
+    async function body(limit=29000) {
       const raw=await request.text();
-      if(raw.length>29000) return null;
+      if(raw.length>limit) return null;
       try { return JSON.parse(raw); } catch { return null; }
     }
     if(!id&&method==='POST') {
