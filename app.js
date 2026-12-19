@@ -1,6 +1,6 @@
-import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis, supportsGroupTable } from './strategies.js?v=14';
+import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis, supportsGroupTable, materialImageLimits, validMaterialImages } from './strategies.js?v=15';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
-import { read, save, teacherSyncKey, connectTeacher, syncTeacher } from './teacher-sync.js?v=1';
+import { read, save, teacherSyncKey, connectTeacher, syncTeacher } from './teacher-sync.js?v=2';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#nav');
@@ -259,6 +259,7 @@ function validateActivity(a) {
   const type=a.strategy, s=strategies[type];
   const counts = {corners:[['options',4,4]],quadrant:[['cards',4,4]],perspectives:[['roles',2,5],['columns',2,4]],venn:[['words',1,16]],attainment:[['words',4,16]],grouping:[['words',3,16]]};
   const textFields=[a.title,a.unit,a.question,a.materials,...s.fields.map(([name])=>a.fields[name])];
+  if(!validMaterialImages(a.materialImages)) return '補充圖片格式有誤，請重新加入圖片。';
   if(textFields.some(value=>typeof value!=='string')) return '活動欄位格式有誤。';
   if(!a.title.trim()||!a.question.trim()) return s.statement?'請填寫活動名稱與核心陳述。':'請填寫活動名稱與核心問題。';
   for(const [key,min,max] of counts[type] ?? []) {
@@ -336,6 +337,45 @@ function bindRelationSettings(form, previous) {
   return ()=>({...counts(),nodes:[...inputs.querySelectorAll('input')].map(input=>input.value.trim()).join('\n')});
 }
 
+function supplementalMaterials(activity) {
+  const images=validMaterialImages(activity.materialImages)?activity.materialImages??[]:[];
+  if(!activity.materials&&!images.length) return '';
+  const figures=images.map(({src,alt},index)=>
+    '<figure class="material-image"><img src="'+esc(src)+'" alt="'+esc(alt||'補充圖片 '+(index+1))+'" decoding="async" loading="lazy">'+
+    (alt?'<figcaption>'+esc(alt)+'</figcaption>':'')+'</figure>').join('');
+  return '<details '+(images.length?'open':'')+'><summary>閱讀補充資料</summary>'+
+    (activity.materials?'<p class="materials">'+esc(activity.materials)+'</p>':'')+
+    (figures?'<div class="material-images">'+figures+'</div>':'')+'</details>';
+}
+
+async function prepareMaterialImage(file) {
+  if(file.size>15*1024*1024) throw Error('圖片原檔超過 15 MB。');
+  const source=URL.createObjectURL(file);
+  try {
+    const img=new Image();
+    img.src=source;
+    await img.decode();
+    const canvas=document.createElement('canvas');
+    const context=canvas.getContext('2d');
+    if(!context||!img.naturalWidth||!img.naturalHeight) throw Error('無法讀取圖片。');
+    const ratio=Math.min(1,1600/Math.max(img.naturalWidth,img.naturalHeight));
+    for(const scale of [1,.77,.58,.44,.32]) {
+      canvas.width=Math.max(1,Math.round(img.naturalWidth*ratio*scale));
+      canvas.height=Math.max(1,Math.round(img.naturalHeight*ratio*scale));
+      context.fillStyle='#fff';
+      context.fillRect(0,0,canvas.width,canvas.height);
+      context.drawImage(img,0,0,canvas.width,canvas.height);
+      for(const quality of [.83,.64,.48]) {
+        let src=canvas.toDataURL('image/webp',quality);
+        if(!src.startsWith('data:image/webp;')) src=canvas.toDataURL('image/jpeg',quality);
+        const image={src,alt:''};
+        if(validMaterialImages([image])) return image;
+      }
+    }
+    throw Error('圖片無法壓縮到可儲存的大小。');
+  } finally { URL.revokeObjectURL(source); }
+}
+
 function edit(type,id) {
   const s = Object.hasOwn(strategies,type) ? strategies[type] : null, old = byId('activities',id);
   if(type==='evidence') return missing('資料判讀已從策略庫移除，已建立的場次仍可從課堂紀錄查看。');
@@ -355,9 +395,57 @@ function edit(type,id) {
   main.innerHTML = '<a class="back" href="#'+(old?'activities':'library')+'">'+(old?'我的活動':'策略庫')+'</a>'+heading(old?'編輯活動':'新增活動',s.summary)+'<div class="editor"><form class="panel" id="editor">'+badge(type)+
     fields('title','活動名稱',old?.title,{required:true})+fields('unit','年級或單元',old?.unit,{placeholder:'例如：五年級・土地利用'})+
     fields('question',s.statement?'核心陳述':'核心問題',old?.question,{area:true,required:true,rows:2,placeholder:s.statement?'用最強的肯定或否定陳述，例如「這是最有效的方法」':''})+fields('materials','補充資料或討論說明',old?.materials,{area:true,rows:2,placeholder:'可以貼上資料文字或連結'})+
+    '<div class="image-upload"><label class="field"><span>補充圖片</span><input type="file" id="material-image-files" accept="image/jpeg,image/png,image/webp" multiple aria-describedby="material-image-help"></label>'+
+    '<p id="material-image-help">最多 '+materialImageLimits.count+' 張，可選 JPG、PNG 或 WebP。學生可直接在作答頁查看。</p><div id="material-image-list"></div><p id="material-image-status" role="status"></p></div>'+
     crossSettings+s.fields.filter(([name])=>type!=='relations'||name!=='nodes').map(([name,label,placeholder])=>fields(name,name==='analysisPrompt'?label+'（選填）':label,old?.fields[name],{required:name!=='analysisPrompt',placeholder,area:!['left','right','setA','setB','concept'].includes(name),rows:3})).join('')+
     mapSettings+frayerSettings+'<div class="actions wrap"><button type="submit" class="button primary">儲存活動</button><button type="button" id="preview" class="button secondary">更新預覽</button>'+(old?'':'<button type="button" id="sample" class="button subtle">帶入練習題</button>')+'</div><p class="error" role="alert"></p></form><section class="panel preview"><h2>學生畫面預覽</h2><div id="preview-content" class="empty">填入題目後可以更新預覽。</div></section></div>';
   const form = main.querySelector('#editor');
+  const images=(old?.materialImages??[]).map(image=>({...image}));
+  const imageFiles=form.querySelector('#material-image-files');
+  const imageList=form.querySelector('#material-image-list');
+  const imageStatus=form.querySelector('#material-image-status');
+  const saveActivity=form.querySelector('[type=submit]');
+  let loadingImages=false;
+  function showImages() {
+    imageList.innerHTML=images.map((image,index)=>
+      '<div class="image-edit-row"><img src="'+esc(image.src)+'" alt="補充圖片 '+(index+1)+'">'+
+      '<label class="field"><span>圖片 '+(index+1)+' 說明（選填）</span><input data-caption="'+index+'" maxlength="'+materialImageLimits.alt+'" value="'+esc(image.alt)+'"></label>'+
+      '<button type="button" class="button secondary" data-remove-image="'+index+'" aria-label="移除圖片 '+(index+1)+'">移除</button></div>').join('');
+    imageFiles.disabled=loadingImages||images.length>=materialImageLimits.count;
+  }
+  imageList.oninput=event=>{
+    const input=event.target;
+    if(input.hasAttribute('data-caption')) images[Number(input.dataset.caption)].alt=input.value;
+  };
+  imageList.onclick=event=>{
+    const button=event.target.closest('[data-remove-image]');
+    if(!button) return;
+    images.splice(Number(button.dataset.removeImage),1);
+    showImages();
+    imageStatus.textContent='已移除圖片。';
+    updatePreview();
+  };
+  imageFiles.onchange=async()=>{
+    const files=[...imageFiles.files];
+    if(!files.length) return;
+    loadingImages=true;
+    imageFiles.disabled=saveActivity.disabled=true;
+    imageStatus.textContent='正在處理圖片…';
+    const messages=[];
+    for(const file of files) {
+      if(images.length>=materialImageLimits.count) { messages.push('已達圖片數量上限。'); break; }
+      if(!['image/jpeg','image/png','image/webp'].includes(file.type)) { messages.push('請選擇 JPG、PNG 或 WebP。'); continue; }
+      try { images.push(await prepareMaterialImage(file)); }
+      catch(e) { messages.push(file.name+'：'+(e.message||'無法加入圖片。')); }
+    }
+    loadingImages=false;
+    imageFiles.value='';
+    saveActivity.disabled=false;
+    showImages();
+    imageStatus.textContent=messages.join(' ')||'已加入圖片。';
+    updatePreview();
+  };
+  showImages();
   const cardSettings=form.querySelector('#frayer-cards');
   const mapData=mapSettings?bindRelationSettings(form,old?.fields):null;
   if(cardSettings) {
@@ -381,7 +469,8 @@ function edit(type,id) {
       activityFields.mode=values.frayerMode;
       if(values.frayerMode==='scaffold') activityFields.words=values.words;
     }
-    return {id:old?.id ?? uid(),strategy:type,title:values.title,unit:values.unit,question:values.question,materials:values.materials,fields:activityFields};
+    return {id:old?.id ?? uid(),strategy:type,title:values.title,unit:values.unit,question:values.question,materials:values.materials,
+      ...(images.length?{materialImages:images.map(({src,alt})=>({src,alt:alt.trim()}))}:{}),fields:activityFields};
   }
   function updatePreview() {
     const a = data(), error = validateActivity(a);
@@ -390,7 +479,7 @@ function edit(type,id) {
     const draft = main.querySelector('#preview-content');
     draft.className = '';
     const previewActivity=crossSettings?{...a,requireAnalysis:Boolean(a.fields.analysisPrompt)}:a;
-    draft.innerHTML = '<h3>'+esc(a.title)+'</h3><p>'+esc(a.question)+'</p>'+interaction(previewActivity);
+    draft.innerHTML = '<h3>'+esc(a.title)+'</h3><p>'+esc(a.question)+'</p>'+supplementalMaterials(a)+interaction(previewActivity);
     bindInteraction(draft,a);
   }
   main.querySelector('#preview').onclick = updatePreview;
@@ -412,10 +501,12 @@ function edit(type,id) {
   };
   form.onsubmit = ev => {
     ev.preventDefault();
+    if(loadingImages) return;
     const a = data(), error = validateActivity(a);
     form.querySelector('.error').textContent = error;
     if(error) return;
-    upsert('activities',a);
+    try { upsert('activities',a); }
+    catch { form.querySelector('.error').textContent='瀏覽器空間不足，無法儲存這份活動。請移除部分圖片後再試。'; return; }
     location.hash = '#activities';
     toast('已儲存活動');
   };
@@ -530,7 +621,7 @@ function showPeers(root, session, version) {
     loading=true;
     clearTimeout(peerTimer);
     try {
-      const current=await api.call('/sessions/'+session.id);
+      const current=await api.call('/sessions/'+session.id+'?view=peers');
       if(version===routeVersion) render(current.round===session.round?current.responses:undefined);
     } catch {
       if(version===routeVersion) render(undefined);
@@ -1232,7 +1323,7 @@ async function join(token,version) {
   const entry=fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'});
   const reason=requireReason?fields('reason','說明原因','',{area:true,required:true,rows:3,placeholder:reasonPrompt[a.strategy]??'說明你的判斷、理由或證據。'}):'';
   const groupPicker=shared?'<form id="group-table-picker" class="panel"><h2>加入小組共用表</h2><p>組員請輸入相同的組別名稱，再分工填寫不同格子。全組完成後，由一人送出。</p>'+entry+'<button class="button primary">加入共用表</button><p class="active-group"></p><p role="status"></p></form>':'';
-  main.innerHTML='<section class="student-intro">'+badge(a.strategy)+heading(a.title,'第 '+s.round+' 輪')+'<p class="prompt">'+esc(a.question)+'</p>'+(a.materials?'<details><summary>閱讀補充資料</summary><p class="materials">'+esc(a.materials)+'</p></details>':'')+'</section>'+
+  main.innerHTML='<section class="student-intro">'+badge(a.strategy)+heading(a.title,'第 '+s.round+' 輪')+'<p class="prompt">'+esc(a.question)+'</p>'+supplementalMaterials(a)+'</section>'+
     (s.open?groupPicker+'<form class="student-form panel" '+(shared?'hidden novalidate':'')+'>'+(shared?'<fieldset class="shared-table-fields">':entry)+interaction(a)+reason+(shared?'</fieldset>':'')+'<button type="submit" class="button primary student-submit">'+(shared?'送出全組表格':'送出回覆')+'</button><p class="error submission-error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">'+(s.archived?'此場次已封存。':'本輪已停止收件。')+'</p>')+
     '<div id="peer-responses"></div>';
   const peerRoot=main.querySelector('#peer-responses');

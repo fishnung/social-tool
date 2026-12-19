@@ -288,3 +288,14 @@ body {
 #group-table-picker [role=status]:empty { display: none; }
 .shared-table-fields { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
 .student-form[hidden] { display: none; }
+
+.image-upload { margin: 1rem 0; }
+.image-upload input[type=file] { padding: .55rem; }
+.image-edit-row { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) auto; align-items: center; gap: .65rem; margin-top: .6rem; }
+.image-edit-row img { width: 100%; aspect-ratio: 1; object-fit: contain; border: 1px solid var(--line); border-radius: .55rem; }
+.image-edit-row .field { margin: 0; }
+#material-image-status:empty { display: none; }
+.material-images { display: grid; gap: 1rem; margin: .75rem 0; }
+.material-image { margin: 0; }
+.material-image img { display: block; max-width: 100%; height: auto; border-radius: .55rem; }
+.material-image figcaption { margin-top: .35rem; color: var(--muted); overflow-wrap: anywhere; }

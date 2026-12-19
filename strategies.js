@@ -142,6 +142,16 @@ export const crosscheckNeedsAnalysis = activity => activity.strategy==='crossche
 
 export const supportsGroupTable = activity => ['crosscheck','perspectives'].includes(activity.strategy);
 
+export const materialImageLimits={count:3,chars:120000,alt:120};
+
+export function validMaterialImages(images) {
+  if(images===undefined) return true;
+  return Array.isArray(images)&&images.length<=materialImageLimits.count&&images.every(image=>
+    image&&typeof image.alt==='string'&&image.alt.length<=materialImageLimits.alt&&
+    typeof image.src==='string'&&image.src.length<=materialImageLimits.chars&&
+    /^data:image\/(?:webp|jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.src));
+}
+
 export function prompts(activity) {
   const f = activity.fields;
   switch (activity.strategy) {

@@ -59,7 +59,7 @@ createServer(async (incoming,outgoing)=>{
     if(address.pathname.startsWith('/api/')) {
       const chunks=[];
       let size=0;
-      const limit=address.pathname==='/api/teacher-space/items'?360000:120000;
+      const limit=['/api/teacher-space/items','/api/sessions'].includes(address.pathname)?550000:120000;
       for await(const chunk of incoming) {
         size+=chunk.length;
         if(size>limit) {

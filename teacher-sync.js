@@ -9,6 +9,11 @@ const load=(key,fallback)=>{
   catch { return fallback; }
 };
 const store=(key,value)=>localStorage.setItem(key,JSON.stringify(value));
+const compactSession=session=>{
+  if(!session.online||!session.activity?.materialImages) return session;
+  const {materialImages,...activity}=session.activity;
+  return {...session,activity};
+};
 export const read=kind=>load(prefix+kind,[]);
 export const teacherSyncKey=()=>localStorage.getItem(syncKey);
 let running;
@@ -20,6 +25,7 @@ function queue(changes) {
 }
 
 export function save(kind, items) {
+  if(kind==='sessions') items=items.map(compactSession);
   if(api.enabled&&teacherSyncKey()&&kinds.includes(kind)) {
     const before=new Map(read(kind).filter(item=>kind==='activities'||item.online).map(item=>[item.id,item]));
     const changes=[];
@@ -33,8 +39,16 @@ export function save(kind, items) {
     }
     for(const id of before.keys()) changes.push({kind,id,payload:null,seed:false});
     if(changes.length) {
+      const prior=localStorage.getItem(pendingKey);
       queue(changes);
+      try { store(prefix+kind,items); }
+      catch(error) {
+        if(prior===null) localStorage.removeItem(pendingKey);
+        else localStorage.setItem(pendingKey,prior);
+        throw error;
+      }
       syncTeacher().catch(()=>{});
+      return;
     }
   }
   store(prefix+kind,items);
@@ -62,6 +76,7 @@ export function syncTeacher() {
 async function sync(key) {
   while(true) {
     const changes=load(pendingKey,[]).slice(0,4);
+    while(changes.length>1&&JSON.stringify(changes).length>410000) changes.pop();
     if(changes.length) {
       await api.call('/teacher-space/items',changes,key,'PATCH');
       const sent=new Set(changes.map(op=>op.revision));
@@ -71,7 +86,7 @@ async function sync(key) {
     const data=await api.call('/teacher-space',null,key);
     if(load(pendingKey,[]).length) continue;
     store(prefix+'activities',data.activities);
-    store(prefix+'sessions',[...data.sessions,...read('sessions').filter(item=>!item.online)]);
+    store(prefix+'sessions',[...data.sessions.map(compactSession),...read('sessions').filter(item=>!item.online)]);
     return;
   }
 }

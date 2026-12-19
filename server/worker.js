@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis, supportsGroupTable } from '../strategies.js';
+import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis, supportsGroupTable, validMaterialImages } from '../strategies.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -8,7 +8,7 @@ const hash = async value => Array.from(new Uint8Array(await crypto.subtle.digest
 
 function validActivity(a) {
   if(!a || !Object.hasOwn(strategies,a.strategy) || !tokenPattern.test(a.id) ||
-    (a.requireReason!==undefined && typeof a.requireReason!=='boolean') || !text(a.title,140) || !text(a.question,2500) || !optionalText(a.materials,2500) || !optionalText(a.unit,140)) return false;
+    (a.requireReason!==undefined && typeof a.requireReason!=='boolean') || !text(a.title,140) || !text(a.question,2500) || !optionalText(a.materials,2500) || !optionalText(a.unit,140) || !validMaterialImages(a.materialImages)) return false;
   const limits={
     corners:{options:[4,4]},quadrant:{cards:[4,4]},perspectives:{roles:[2,5],columns:[2,4]},
     venn:{words:[1,16]},attainment:{words:[4,16]},grouping:{words:[3,16]}
@@ -66,8 +66,10 @@ function validAnswers(a, answers) {
   return true;
 }
 
-function sessionData(row, key) {
-  const data={id:row.id,activity:JSON.parse(row.activity),mode:row.mode,round:row.round,open:Boolean(row.open)&&!row.archived,archived:Boolean(row.archived),online:true};
+function sessionData(row, key, includeImages=true) {
+  const activity=JSON.parse(row.activity);
+  if(!includeImages) delete activity.materialImages;
+  const data={id:row.id,activity,mode:row.mode,round:row.round,open:Boolean(row.open)&&!row.archived,archived:Boolean(row.archived),online:true};
   return key ? {...data,teacherKey:key,className:row.class_name,created:row.created,visible:Boolean(row.visible)} : data;
 }
 
@@ -135,14 +137,14 @@ async function teacherSpace(request, db, itemsRoute, json, body) {
     const {results:sessions}=await db.prepare(`SELECT s.*, i.payload AS session_key FROM teacher_space_items i
       JOIN sessions s ON s.id=i.item_id WHERE i.key_hash=? AND i.kind='sessions' AND i.payload IS NOT NULL
       ORDER BY s.created DESC`).bind(keyHash).all();
-    return json({activities:activities.map(row=>JSON.parse(row.payload)),sessions:sessions.map(row=>sessionData(row,row.session_key))});
+    return json({activities:activities.map(row=>JSON.parse(row.payload)),sessions:sessions.map(row=>sessionData(row,row.session_key,false))});
   }
   if(request.method==='PATCH'&&itemsRoute) {
-    const operations=await body(115000);
+    const operations=await body(420000);
     if(!Array.isArray(operations)||!operations.length||operations.length>20||operations.some(op=>
       !op||typeof op.id!=='string'||!tokenPattern.test(op.id)||!['activities','sessions'].includes(op.kind)||
       typeof op.seed!=='boolean'||(op.payload!==null&&(op.kind==='activities'?
-        op.payload?.id!==op.id||!Object.hasOwn(strategies,op.payload?.strategy)||JSON.stringify(op.payload).length>24000:
+        op.payload?.id!==op.id||!Object.hasOwn(strategies,op.payload?.strategy)||!validMaterialImages(op.payload?.materialImages)||JSON.stringify(op.payload).length>390000:
         typeof op.payload!=='string'||!keyPattern.test(op.payload))))) return json({error:'同步資料格式有誤。'},400);
     const statements=[];
     for(const op of operations) {
@@ -172,7 +174,8 @@ export default {
     if(request.method==='OPTIONS') {
       return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Methods':'GET, POST, PATCH, DELETE, OPTIONS'}});
     }
-    const path=new URL(request.url).pathname;
+    const address=new URL(request.url);
+    const path=address.pathname;
     const space=path.match(/^(?:\/api)?\/teacher-space(\/items)?$/);
     if(space) return teacherSpace(request,env.DB,Boolean(space[1]),json,body);
     const route=path.match(/^(?:\/api)?\/sessions(?:\/([a-f0-9]{32})(\/(?:responses|group-table))?)?$/);
@@ -186,7 +189,7 @@ export default {
       try { return JSON.parse(raw); } catch { return null; }
     }
     if(!id&&method==='POST') {
-      const s=await body();
+      const s=await body(400000);
       if(!s||!tokenPattern.test(s.id)||!keyPattern.test(s.teacherKey)||!validActivity(s.activity)||
         !text(s.className,140)||!['group','individual'].includes(s.mode)) return json({error:'場次資料不完整。'},400);
       const teacherHash=await hash(s.teacherKey);
@@ -208,7 +211,7 @@ export default {
       return groupTable(db,row,await body(),json);
     }
     if(!responsesPath&&method==='GET') {
-      const session=sessionData(row,teacher?key:null);
+      const session=!teacher&&address.searchParams.get('view')==='peers'?{round:row.round}:sessionData(row,teacher?key:null);
       if(teacher) {
         const {results}=await db.prepare('SELECT * FROM responses WHERE session_id=? ORDER BY round, created').bind(id).all();
         return json({session,responses:results.map(answerData)});
