@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis } from '../strategies.js';
+import { strategies, lines, prompts, vennRegions, attainmentRegions, readGrouping, isFrayerScaffold, validFrayerSorting, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis, supportsGroupTable } from '../strategies.js';
 
 const tokenPattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -75,6 +75,50 @@ function answerData(row) {
   return {participant:row.participant,round:row.round,answers:JSON.parse(row.answer_json),reason:row.reason,created:row.created};
 }
 
+async function groupTable(db,row,data,json) {
+  const activity=JSON.parse(row.activity);
+  if(row.mode!=='group'||!supportsGroupTable(activity)) return json({error:'此場次未使用小組共用表。'},404);
+  if(!data||!text(data.participant,30)||!['load','save','submit'].includes(data.action)) return json({error:'請先輸入老師指定的組別。'},400);
+  if(!row.open||row.archived||row.round!==data.round) return json({error:'這一輪已停止收件。請重新開啟學生連結。'},409);
+
+  const participant=data.participant.trim();
+  const address=[row.id,row.round,participant];
+  const keys=prompts(activity).map(([key])=>key);
+  const required=activity.requireReason===false?keys:[...keys,'reason'];
+  const saved=await db.prepare('SELECT answer_json,reason FROM responses WHERE session_id=? AND round=? AND participant=?').bind(...address).first();
+  const previous=saved?{...JSON.parse(saved.answer_json),...(required.includes('reason')?{reason:saved.reason}:{})}:{};
+  const draft=()=>db.prepare('SELECT fields_json FROM group_tables WHERE session_id=? AND round=? AND participant=?').bind(...address).first();
+  if(data.action==='save') {
+    const changes=data.fields;
+    if(!changes||typeof changes!=='object'||Array.isArray(changes)||!Object.entries(changes).length||
+      Object.entries(changes).some(([key,value])=>!required.includes(key)||!optionalText(value,key.startsWith('cell')?
+        (activity.strategy==='crosscheck'?crosscheckLimits.cellLength:500):2500))) return json({error:'表格內容格式有誤。'},400);
+    const patch=JSON.stringify(changes);
+    const write=await db.prepare(`INSERT INTO group_tables (session_id,round,participant,fields_json)
+      SELECT id,round,?,json_patch(?,?) FROM sessions WHERE id=? AND round=? AND open=1 AND archived=0
+      ON CONFLICT (session_id,round,participant) DO UPDATE SET fields_json=json_patch(group_tables.fields_json,?)`)
+      .bind(participant,JSON.stringify(previous),patch,row.id,row.round,patch).run();
+    if(!write.meta.changes) return json({error:'這一輪已停止收件。'},409);
+  }
+  const record=await draft();
+  const fields=record?JSON.parse(record.fields_json):previous;
+  const complete=required.every(key=>text(fields[key],2500));
+  if(data.action==='submit') {
+    if(!complete) return json({error:'還有欄位未完成。請和組員一起填完再送出。'},400);
+    const answers=Object.fromEntries(keys.map(key=>[key,fields[key].trim()]));
+    if(!validAnswers(activity,answers)) return json({error:'請確認表格內容後再送出。'},400);
+    const reason=activity.requireReason===false?'':fields.reason.trim();
+    const write=await db.prepare(`INSERT INTO responses (session_id,round,participant,answer_json,reason,created)
+      SELECT id,round,?,?,?,? FROM sessions WHERE id=? AND round=? AND open=1 AND archived=0 AND
+      (SELECT fields_json FROM group_tables WHERE session_id=? AND round=? AND participant=?) IS ?
+      ON CONFLICT (session_id,round,participant) DO UPDATE SET answer_json=excluded.answer_json,reason=excluded.reason,created=excluded.created`)
+      .bind(participant,JSON.stringify(answers),reason,new Date().toISOString(),row.id,row.round,...address,record?.fields_json??null).run();
+    if(!write.meta.changes) return json({error:'表格或場次剛更新。請確認目前內容後再送出。'},409);
+    return json({fields,complete,submitted:true},201);
+  }
+  return json({fields,complete,submitted:Boolean(saved)&&required.every(key=>String(fields[key]??'').trim()===String(previous[key]??'').trim())});
+}
+
 async function teacherSpace(request, db, itemsRoute, json, body) {
   const key=request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
   if(!key) return json({error:'請輸入有效的教師同步碼。'},403);
@@ -131,7 +175,7 @@ export default {
     const path=new URL(request.url).pathname;
     const space=path.match(/^(?:\/api)?\/teacher-space(\/items)?$/);
     if(space) return teacherSpace(request,env.DB,Boolean(space[1]),json,body);
-    const route=path.match(/^(?:\/api)?\/sessions(?:\/([a-f0-9]{32})(\/responses)?)?$/);
+    const route=path.match(/^(?:\/api)?\/sessions(?:\/([a-f0-9]{32})(\/(?:responses|group-table))?)?$/);
     if(!route) return json({error:'找不到服務。'},404);
     const [,id,responsesPath]=route;
     const method=request.method;
@@ -159,6 +203,10 @@ export default {
     const key=header?.startsWith('Bearer ')?header.slice(7):null;
     const teacher=!!key&&keyPattern.test(key)&&await hash(key)===row.teacher_hash;
     if(header&&!teacher) return json({error:'無法存取教師場次。'},403);
+    if(responsesPath==='/group-table') {
+      if(method!=='POST') return json({error:'無法執行這個動作。'},405);
+      return groupTable(db,row,await body(),json);
+    }
     if(!responsesPath&&method==='GET') {
       const session=sessionData(row,teacher?key:null);
       if(teacher) {

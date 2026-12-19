@@ -282,3 +282,9 @@ body {
 .result-score { margin-inline-start:.65rem; color:#345d57; }
 .sync-connect { margin-top:1.25rem; padding-top:1.25rem; border-top:1px solid #dce4dc; }
 .sync-status:empty { display:none; }
+
+#group-table-picker { margin-bottom: 1rem; }
+#group-table-picker .active-group { margin-top: .75rem; font-weight: 750; }
+#group-table-picker [role=status]:empty { display: none; }
+.shared-table-fields { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.student-form[hidden] { display: none; }

@@ -140,6 +140,8 @@ export function crosscheckValidSize(fields) {
 
 export const crosscheckNeedsAnalysis = activity => activity.strategy==='crosscheck'&&activity.requireAnalysis!==false;
 
+export const supportsGroupTable = activity => ['crosscheck','perspectives'].includes(activity.strategy);
+
 export function prompts(activity) {
   const f = activity.fields;
   switch (activity.strategy) {

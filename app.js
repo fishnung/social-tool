@@ -1,4 +1,4 @@
-import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis } from './strategies.js?v=12';
+import { strategies, lines, prompts, legacyEvidence, vennRegions, attainmentRegions, frayerFields, readGrouping, frayerScaffoldExample, isFrayerScaffold, validFrayerSorting, relationBranchLimit, relationWordLimit, relationCounts, relationNodes, validRelationFields, crosscheckLimits, crosscheckValidSize, crosscheckNeedsAnalysis, supportsGroupTable } from './strategies.js?v=14';
 import { api, encode, decode, download, csv, uid } from './transport.js?v=5';
 import { read, save, teacherSyncKey, connectTeacher, syncTeacher } from './teacher-sync.js?v=1';
 
@@ -1109,25 +1109,142 @@ function validResponse(r,s) {
       typeof r.answers?.[key]==='string' && r.answers[key].length<=2500 && r.answers[key].trim());
 }
 
+function bindGroupTable(picker, form, session, refreshPeers) {
+  const id='/sessions/'+session.id+'/group-table';
+  const status=picker.querySelector('[role=status]');
+  const error=form.querySelector('.submission-error');
+  const output=form.querySelector('.submission');
+  const submit=form.querySelector('.student-submit');
+  const controls=new Map([...form.querySelectorAll('textarea[name]')].map(input=>[input.name,input]));
+  const pending=new Map();
+  let participant='';
+  let inFlight;
+  let timer;
+  let submitting=false;
+
+  const request=(action,fields)=>api.call(id,{action,participant,round:session.round,fields});
+  function display(result) {
+    for(const [key,input] of controls) {
+      const value=result.fields[key]??'';
+      if(!pending.has(key)&&input.value!==value&&input!==document.activeElement) input.value=value;
+    }
+    const message=pending.size?'正在同步修改…':result.submitted?'全組已送出。若再修改，請重新送出。':
+      result.complete?'全組已填完，可送出這份表格。':'已同步。請與組員分工填寫不同格子。';
+    if(status.textContent!==message) status.textContent=message;
+  }
+  function sync() {
+    if(inFlight) return inFlight;
+    const sent=new Map(pending);
+    const changes=Object.fromEntries([...sent].map(([key,edit])=>[key,edit.value]));
+    inFlight=request(sent.size?'save':'load',sent.size?changes:undefined).then(result=>{
+      for(const [key,edit] of sent) if(pending.get(key)===edit) pending.delete(key);
+      if(form.isConnected) display(result);
+    }).finally(()=>{inFlight=undefined;});
+    return inFlight;
+  }
+  function schedule(delay=2500) {
+    clearTimeout(timer);
+    if(!form.isConnected||!participant) return;
+    timer=setTimeout(async()=>{
+      if(!form.isConnected) return;
+      if(!submitting&&(!document.hidden||pending.size)) {
+        try { await sync(); }
+        catch(err) { status.textContent=pending.size?'修改尚未同步，將重試。'+err.message:err.message; }
+      }
+      schedule(pending.size?700:2500);
+    },delay);
+  }
+  async function flush() {
+    if(inFlight) await inFlight;
+    while(pending.size) await sync();
+  }
+  picker.onsubmit=async event=>{
+    event.preventDefault();
+    const next=picker.elements.participant.value.trim();
+    if(!next||submitting) return;
+    const button=picker.querySelector('button');
+    button.disabled=true;
+    form.querySelector('fieldset').disabled=true;
+    submitting=true;
+    clearTimeout(timer);
+    try {
+      await flush();
+      const result=await api.call(id,{action:'load',participant:next,round:session.round});
+      participant=next;
+      picker.elements.participant.value=participant;
+      controls.forEach(input=>{input.value='';});
+      error.textContent='';
+      output.textContent='';
+      form.hidden=false;
+      display(result);
+      picker.querySelector('.active-group').textContent='共用表格 · '+participant;
+    } catch(err) { status.textContent=err.message; }
+    finally {
+      submitting=false;
+      form.querySelector('fieldset').disabled=false;
+      button.disabled=false;
+      schedule();
+    }
+  };
+  form.oninput=event=>{
+    const input=event.target;
+    if(!controls.has(input.name)) return;
+    pending.set(input.name,{value:input.value});
+    output.textContent='';
+    status.textContent='正在同步修改…';
+    schedule(350);
+  };
+  form.onfocusout=()=>{ if(!submitting&&participant) schedule(350); };
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(submitting||!participant) return;
+    submitting=true;
+    const fieldset=form.querySelector('fieldset');
+    fieldset.disabled=submit.disabled=true;
+    error.textContent='';
+    try {
+      await flush();
+      display(await request('submit'));
+      output.textContent='已送出全組表格。';
+      await refreshPeers();
+    } catch(err) { error.textContent=err.message; }
+    finally {
+      submitting=false;
+      fieldset.disabled=submit.disabled=false;
+      schedule();
+    }
+  };
+}
+
 async function join(token,version) {
   let s;
   try { s=token?.length===32 ? await api.call('/sessions/'+token) : decode(token); } catch { if(version===routeVersion) missing('無法開啟場次。請向老師確認學生連結。'); return; }
   if(version!==routeVersion) return;
   if(!s?.activity||!(Object.hasOwn(strategies,s.activity.strategy)||s.activity.strategy==='evidence')) return missing('學生連結有誤。請向老師確認。');
   const a=s.activity, participant=s.mode==='individual'?'座號':'組別';
+  const shared=s.online&&s.mode==='group'&&supportsGroupTable(a);
   const requireReason=a.requireReason!==false;
   const reasonPrompt={
     corners:'你為什麼選擇這個立場？',
     quadrant:'你為什麼認為這一項的性質不同？',
     spectrum:'你為什麼選擇光譜上的這個位置？'
   };
+  const entry=fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'});
+  const reason=requireReason?fields('reason','說明原因','',{area:true,required:true,rows:3,placeholder:reasonPrompt[a.strategy]??'說明你的判斷、理由或證據。'}):'';
+  const groupPicker=shared?'<form id="group-table-picker" class="panel"><h2>加入小組共用表</h2><p>組員請輸入相同的組別名稱，再分工填寫不同格子。全組完成後，由一人送出。</p>'+entry+'<button class="button primary">加入共用表</button><p class="active-group"></p><p role="status"></p></form>':'';
   main.innerHTML='<section class="student-intro">'+badge(a.strategy)+heading(a.title,'第 '+s.round+' 輪')+'<p class="prompt">'+esc(a.question)+'</p>'+(a.materials?'<details><summary>閱讀補充資料</summary><p class="materials">'+esc(a.materials)+'</p></details>':'')+'</section>'+
-    (s.open?'<form class="student-form panel">'+fields('participant',participant,'',{required:true,placeholder:s.mode==='individual'?'例如：12':'例如：第一組'})+interaction(a)+(requireReason?fields('reason','說明原因','',{area:true,required:true,rows:3,placeholder:reasonPrompt[a.strategy]??'說明你的判斷、理由或證據。'}):'')+'<button type="submit" class="button primary student-submit">送出回覆</button><p class="error submission-error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">'+(s.archived?'此場次已封存。':'本輪已停止收件。')+'</p>')+
+    (s.open?groupPicker+'<form class="student-form panel" '+(shared?'hidden novalidate':'')+'>'+(shared?'<fieldset class="shared-table-fields">':entry)+interaction(a)+reason+(shared?'</fieldset>':'')+'<button type="submit" class="button primary student-submit">'+(shared?'送出全組表格':'送出回覆')+'</button><p class="error submission-error" role="alert"></p><div class="submission" aria-live="polite"></div></form>':'<p class="empty">'+(s.archived?'此場次已封存。':'本輪已停止收件。')+'</p>')+
     '<div id="peer-responses"></div>';
   const peerRoot=main.querySelector('#peer-responses');
   const peerRefresh=showPeers(peerRoot,s,version);
-  const form=main.querySelector('form');
+  const form=main.querySelector('.student-form');
   if(!form) return;
+  if(shared) {
+    const picker=main.querySelector('#group-table-picker');
+    picker.elements.participant.maxLength=30;
+    bindGroupTable(picker,form,s,peerRefresh);
+    return;
+  }
   form.elements.participant.maxLength=30;
   bindInteraction(form,a);
   form.onsubmit=async ev=>{

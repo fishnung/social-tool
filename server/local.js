@@ -19,6 +19,9 @@ if(!database.prepare("SELECT name FROM pragma_table_info('sessions') WHERE name=
 if(!database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='teacher_spaces'").get()) {
   database.exec(readFileSync(new URL('../migrations/0003_teacher_sync.sql',import.meta.url),'utf8'));
 }
+if(!database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='group_tables'").get()) {
+  database.exec(readFileSync(new URL('../migrations/0004_group_tables.sql',import.meta.url),'utf8'));
+}
 
 const DB={
   async batch(statements) {
